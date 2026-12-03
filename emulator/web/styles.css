@@ -29,7 +29,8 @@ select {
 
 button,
 select,
-input[type="text"] {
+input[type="text"],
+input[type="number"] {
   border: 1px solid #3b4040;
   border-radius: 4px;
   color: #f4f6f5;
@@ -120,7 +121,7 @@ h1 {
 main {
   min-height: calc(100vh - 72px);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 296px;
+  grid-template-columns: minmax(0, 1fr) 304px;
 }
 
 .preview {
@@ -140,14 +141,40 @@ main {
   gap: 16px;
 }
 
+.preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.action-btn {
+  height: 30px;
+  padding: 0 11px;
+  color: #d8dddd;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.action-btn:hover {
+  color: #ffffff;
+  border-color: #596160;
+}
+
 h2,
 legend,
+.field-heading,
 .field > label,
 .field-label > label {
   color: #d8dddd;
   font-size: 12px;
   line-height: 16px;
   font-weight: 700;
+}
+
+.field-heading {
+  display: block;
+  margin-bottom: 8px;
 }
 
 .panel-shell {
@@ -169,6 +196,7 @@ legend,
   display: block;
   background: #030404;
   image-rendering: pixelated;
+  cursor: crosshair;
 }
 
 .panel-meta {
@@ -180,6 +208,10 @@ legend,
   line-height: 16px;
 }
 
+#pixel-inspector {
+  color: #aeb5b4;
+}
+
 .controls {
   padding: 28px 24px;
   border-left: 1px solid #303535;
@@ -187,7 +219,7 @@ legend,
 }
 
 .controls-heading {
-  margin-bottom: 28px;
+  margin-bottom: 24px;
 }
 
 .controls-heading button {
@@ -203,9 +235,14 @@ legend,
   border-color: #596160;
 }
 
+.control-group[hidden],
+.field[hidden] {
+  display: none;
+}
+
 .field {
   min-width: 0;
-  margin: 0 0 22px;
+  margin: 0 0 20px;
   padding: 0;
   border: 0;
 }
@@ -217,7 +254,8 @@ legend,
 }
 
 select,
-input[type="text"] {
+input[type="text"],
+input[type="number"] {
   width: 100%;
   height: 38px;
   padding: 0 11px;
@@ -227,40 +265,30 @@ select {
   cursor: pointer;
 }
 
-.segmented {
-  height: 38px;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  padding: 3px;
-  border: 1px solid #3b4040;
-  border-radius: 4px;
-  background: #101212;
+.preset-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.segmented input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.segmented label {
-  min-width: 0;
-  display: grid;
-  place-items: center;
-  border-radius: 3px;
-  color: #929a99;
+.preset-btn {
+  height: 28px;
+  padding: 0 10px;
   font-size: 12px;
+  color: #c5cccc;
   cursor: pointer;
 }
 
-.segmented input:checked + label {
+.preset-btn:hover {
   color: #ffffff;
-  background: #2b3131;
+  border-color: #596160;
+  background: #232828;
 }
 
-.segmented input:focus-visible + label {
-  outline: 2px solid #5ba7ff;
-  outline-offset: 1px;
+.brightness-field {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid #2b3030;
 }
 
 .toggle {
@@ -378,14 +406,6 @@ input[type="range"] {
   .controls {
     border-top: 1px solid #303535;
     border-left: 0;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0 20px;
-  }
-
-  .controls-heading,
-  .status-toggle {
-    grid-column: 1 / -1;
   }
 }
 
@@ -412,6 +432,7 @@ input[type="range"] {
   }
 
   .preview-heading {
+    flex-direction: column;
     align-items: flex-start;
   }
 
@@ -427,12 +448,6 @@ input[type="range"] {
 
   .controls {
     padding: 24px 16px;
-    grid-template-columns: 1fr;
-  }
-
-  .controls-heading,
-  .status-toggle {
-    grid-column: auto;
   }
 
   #source-file {

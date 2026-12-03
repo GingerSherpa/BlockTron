@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Serve a local, read-only preview of the BlockTron LED display."""
+"""Serve a local, dev-only preview workbench for the BlockTron LED display."""
 
 from __future__ import annotations
 
 import argparse
 import ast
 import hashlib
+import importlib.util
 import json
 import mimetypes
 import sys
@@ -13,13 +14,19 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
-
+from urllib.parse import parse_qs, urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from emulator.shims import BDFFont, Bitmap, Group, Palette, TileGrid, dim_color, flatten_to_rgb
+
+
 SOURCE_ROOT = PROJECT_ROOT / "Source"
 CODE_PATH = SOURCE_ROOT / "code.py"
 WEB_ROOT = PROJECT_ROOT / "emulator" / "web"
+BUILTIN_SCREENS_ROOT = PROJECT_ROOT / "emulator" / "screens"
 
 STATIC_FILES = {
     "/": "index.html",
@@ -44,6 +51,10 @@ class ConfigError(RuntimeError):
     """Raised when display configuration cannot be read from the source."""
 
 
+class ScreenError(RuntimeError):
+    """Raised when a custom screen concept fails to load or render."""
+
+
 def load_static_files(
     web_root: Path = WEB_ROOT,
 ) -> dict[str, tuple[bytes, str]]:
@@ -58,20 +69,6 @@ def load_static_files(
         content_type, _ = mimetypes.guess_type(path.name)
         assets[filename] = (content, content_type or "application/octet-stream")
     return assets
-
-
-def dim_color(color: int, level: int) -> int:
-    """Match Source/code.py's integer RGB brightness scaling."""
-    level = max(1, min(level, 10))
-    if level == 10:
-        return color
-
-    fraction = level / 10.0
-    channels = []
-    for shift in (16, 8, 0):
-        value = ((color >> shift) & 0xFF) * fraction
-        channels.append(max(int(value), 1) if value > 0 else 0)
-    return (channels[0] << 16) | (channels[1] << 8) | channels[2]
 
 
 def _evaluate_node(node: ast.AST, values: dict[str, Any]) -> Any:
@@ -189,6 +186,8 @@ def _extract_text_layers(
 def extract_source_config(
     source: str,
     source_path: Path = CODE_PATH,
+    *,
+    require_btc_layers: bool = False,
 ) -> tuple[dict[str, Any], int, int, list[dict[str, Any]]]:
     """Extract display-only constants without importing hardware-bound code.py."""
     try:
@@ -236,12 +235,13 @@ def extract_source_config(
             continue
 
     layers = _extract_text_layers(tree, values)
-    roles = {layer["role"] for layer in layers}
-    missing = sorted(REQUIRED_BTC_LAYERS - roles)
-    if missing:
-        raise ConfigError(
-            "Source/code.py is missing BTC display layers: " + ", ".join(missing)
-        )
+    if require_btc_layers:
+        roles = {layer["role"] for layer in layers}
+        missing = sorted(REQUIRED_BTC_LAYERS - roles)
+        if missing:
+            raise ConfigError(
+                "Source/code.py is missing BTC display layers: " + ", ".join(missing)
+            )
 
     return values, display_width, display_height, layers
 
@@ -260,52 +260,59 @@ def parse_bdf(path: Path, codepoints: frozenset[int] = ASCII_CODEPOINTS) -> dict
     current: dict[str, Any] | None = None
     reading_bitmap = False
 
-    for line in lines:
-        if line.startswith("FONT_ASCENT "):
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        if line.startswith("FONTBOUNDINGBOX "):
+            bounding_box = [int(part) for part in line.split()[1:5]]
+        elif line.startswith("FONT_ASCENT "):
             ascent = int(line.split()[1])
         elif line.startswith("FONT_DESCENT "):
             descent = int(line.split()[1])
-        elif line.startswith("FONTBOUNDINGBOX "):
-            bounding_box = [int(value) for value in line.split()[1:5]]
-        elif line.startswith("STARTCHAR "):
-            current = {"bitmap_hex": []}
+        elif line.startswith("STARTCHAR"):
+            current = {
+                "codepoint": None,
+                "shiftX": 0,
+                "width": 0,
+                "height": 0,
+                "dx": 0,
+                "dy": 0,
+                "rows": [],
+            }
             reading_bitmap = False
         elif current is not None and line.startswith("ENCODING "):
-            current["encoding"] = int(line.split()[1])
+            current["codepoint"] = int(line.split()[1])
         elif current is not None and line.startswith("DWIDTH "):
-            width, height = line.split()[1:3]
-            current["shift"] = [int(width), int(height)]
+            current["shiftX"] = int(line.split()[1])
         elif current is not None and line.startswith("BBX "):
-            current["bounds"] = [int(value) for value in line.split()[1:5]]
+            width, height, dx, dy = (int(part) for part in line.split()[1:5])
+            current["width"] = width
+            current["height"] = height
+            current["dx"] = dx
+            current["dy"] = dy
         elif current is not None and line == "BITMAP":
             reading_bitmap = True
         elif current is not None and line == "ENDCHAR":
-            encoding = current.get("encoding")
-            bounds = current.get("bounds")
-            shift = current.get("shift", [0, 0])
-            if encoding in codepoints and bounds is not None:
-                width, height, dx, dy = bounds
-                rows = []
-                for bitmap_hex in current["bitmap_hex"][:height]:
-                    stored_width = len(bitmap_hex) * 4
-                    bits = bin(int(bitmap_hex or "0", 16))[2:].zfill(stored_width)
-                    rows.append(bits[:width])
-                rows.extend(["0" * width] * (height - len(rows)))
-                glyphs[str(encoding)] = {
-                    "width": width,
-                    "height": height,
-                    "dx": dx,
-                    "dy": dy,
-                    "shiftX": shift[0],
-                    "rows": rows,
+            codepoint = current["codepoint"]
+            if codepoint in codepoints:
+                glyphs[str(codepoint)] = {
+                    "width": current["width"],
+                    "height": current["height"],
+                    "dx": current["dx"],
+                    "dy": current["dy"],
+                    "shiftX": current["shiftX"],
+                    "rows": current["rows"],
                 }
             current = None
             reading_bitmap = False
         elif current is not None and reading_bitmap:
-            current["bitmap_hex"].append(line.strip())
-
-    if not glyphs:
-        raise ConfigError(f"No previewable glyphs found in {path}")
+            width = current["width"]
+            hex_bits = len(line) * 4
+            encoded = int(line, 16)
+            bits = format(encoded, f"0{hex_bits}b")[:width]
+            current["rows"].append(bits)
 
     return {
         "ascent": ascent,
@@ -316,7 +323,8 @@ def parse_bdf(path: Path, codepoints: frozenset[int] = ASCII_CODEPOINTS) -> dict
 
 
 def _safe_font_path(source_root: Path, font_name: str) -> Path:
-    candidate = (source_root / font_name.lstrip("/")).resolve()
+    relative = font_name.lstrip("/")
+    candidate = (source_root / relative).resolve()
     try:
         candidate.relative_to(source_root.resolve())
     except ValueError as exc:
@@ -324,17 +332,219 @@ def _safe_font_path(source_root: Path, font_name: str) -> Path:
     return candidate
 
 
-def watched_files(project_root: Path = PROJECT_ROOT) -> list[Path]:
+def _discover_font_files(source_root: Path, referenced: set[str]) -> dict[str, Path]:
+    font_map: dict[str, Path] = {}
+    fonts_dir = source_root / "fonts"
+    if fonts_dir.is_dir():
+        for bdf_path in sorted(fonts_dir.glob("*.bdf")):
+            font_map[f"/fonts/{bdf_path.name}"] = bdf_path
+    for font_name in sorted(referenced):
+        font_map[font_name] = _safe_font_path(source_root, font_name)
+    return font_map
+
+
+def discover_screen_files(
+    project_root: Path = PROJECT_ROOT,
+    extra_screens: list[Path] | tuple[Path, ...] = (),
+) -> dict[str, Path]:
+    """Discover standalone dev screen concept scripts without executing them."""
+    discovered: dict[str, Path] = {}
+    search_dirs: list[Path] = []
+    project_screens = (project_root / "emulator" / "screens").resolve()
+    if project_screens.is_dir():
+        search_dirs.append(project_screens)
+    builtin_screens = BUILTIN_SCREENS_ROOT.resolve()
+    if builtin_screens.is_dir() and builtin_screens != project_screens:
+        search_dirs.append(builtin_screens)
+
+    for directory in search_dirs:
+        for script_path in sorted(directory.glob("*.py")):
+            if script_path.name.startswith("_"):
+                continue
+            screen_id = script_path.stem
+            if screen_id not in discovered:
+                discovered[screen_id] = script_path
+
+    for raw_path in extra_screens:
+        resolved = Path(raw_path).expanduser().resolve()
+        if not resolved.is_file():
+            raise ConfigError(f"Screen script not found: {resolved}")
+        screen_id = resolved.stem
+        counter = 2
+        while screen_id in discovered and discovered[screen_id] != resolved:
+            screen_id = f"{resolved.stem}_{counter}"
+            counter += 1
+        discovered[screen_id] = resolved
+
+    return discovered
+
+
+def _load_screen_module(screen_id: str, path: Path) -> Any:
+    module_name = f"blocktron_emulator_screen_{screen_id}"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise ScreenError(f"Unable to load screen script: {path}")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        raise ScreenError(f"{path.name}: {type(exc).__name__}: {exc}") from exc
+    if not callable(getattr(module, "render", None)):
+        raise ScreenError(f"{path.name} must define a render(bitmap, palette, fonts, params) function")
+    return module
+
+
+def _normalize_params_schema(raw_params: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_params, (list, tuple)):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for item in raw_params:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        param_type = str(item.get("type", "text"))
+        if param_type not in ("text", "number", "boolean", "select"):
+            param_type = "text"
+        entry: dict[str, Any] = {
+            "name": str(item["name"]),
+            "label": str(item.get("label", item["name"])),
+            "type": param_type,
+            "default": item.get("default", False if param_type == "boolean" else ""),
+        }
+        for key in ("min", "max", "step", "maxLength", "options"):
+            if key in item:
+                entry[key] = item[key]
+        normalized.append(entry)
+    return normalized
+
+
+def _normalize_presets(raw_presets: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(raw_presets, dict):
+        return {}
+    return {
+        str(name): dict(values)
+        for name, values in raw_presets.items()
+        if isinstance(values, dict)
+    }
+
+
+def _display_path(path: Path, project_root: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(project_root.resolve()))
+    except ValueError:
+        try:
+            return str(path.resolve().relative_to(PROJECT_ROOT.resolve()))
+        except ValueError:
+            return path.name
+
+
+def describe_screens(
+    project_root: Path = PROJECT_ROOT,
+    extra_screens: list[Path] | tuple[Path, ...] = (),
+) -> list[dict[str, Any]]:
+    """Return metadata for all discovered standalone concept screens."""
+    screens = []
+    for screen_id, path in discover_screen_files(project_root, extra_screens).items():
+        source_label = _display_path(path, project_root)
+        try:
+            module = _load_screen_module(screen_id, path)
+            screens.append(
+                {
+                    "id": screen_id,
+                    "title": str(getattr(module, "TITLE", screen_id.replace("_", " ").title())),
+                    "description": str(getattr(module, "DESCRIPTION", "")),
+                    "source": source_label,
+                    "params": _normalize_params_schema(getattr(module, "PARAMS", [])),
+                    "presets": _normalize_presets(getattr(module, "PRESETS", {})),
+                    "error": None,
+                }
+            )
+        except ScreenError as exc:
+            screens.append(
+                {
+                    "id": screen_id,
+                    "title": screen_id.replace("_", " ").title(),
+                    "description": "",
+                    "source": source_label,
+                    "params": [],
+                    "presets": {},
+                    "error": str(exc),
+                }
+            )
+    return screens
+
+
+def render_screen_frame(
+    screen_id: str,
+    params: dict[str, Any] | None = None,
+    *,
+    project_root: Path = PROJECT_ROOT,
+    extra_screens: list[Path] | tuple[Path, ...] = (),
+    width: int = 64,
+    height: int = 32,
+) -> dict[str, Any]:
+    """Execute a standalone dev screen script and return its 64x32 RGB framebuffer."""
+    screen_files = discover_screen_files(project_root, extra_screens)
+    path = screen_files.get(screen_id)
+    if path is None:
+        raise ScreenError(f"Unknown screen: {screen_id}")
+
+    module = _load_screen_module(screen_id, path)
+    source_root = project_root / "Source"
+    font_files = _discover_font_files(source_root, set())
+    fonts = {
+        font_name: BDFFont(parse_bdf(font_path))
+        for font_name, font_path in font_files.items()
+    }
+
+    schema = _normalize_params_schema(getattr(module, "PARAMS", []))
+    merged_params = {item["name"]: item["default"] for item in schema}
+    if isinstance(params, dict):
+        merged_params.update(params)
+
+    bitmap = Bitmap(width, height, 256)
+    palette = Palette(16)
+    try:
+        result = module.render(bitmap, palette, fonts, merged_params)
+    except Exception as exc:
+        raise ScreenError(f"{path.name}: {type(exc).__name__}: {exc}") from exc
+
+    if isinstance(result, (TileGrid, Group)):
+        pixels = flatten_to_rgb(result, width=width, height=height)
+    else:
+        pixels = flatten_to_rgb(bitmap, palette, width=width, height=height)
+
+    return {
+        "screen": screen_id,
+        "width": width,
+        "height": height,
+        "pixels": pixels,
+        "revision": source_revision(project_root, extra_screens),
+    }
+
+
+def watched_files(
+    project_root: Path = PROJECT_ROOT,
+    extra_screens: list[Path] | tuple[Path, ...] = (),
+) -> list[Path]:
     source_root = project_root / "Source"
     files = [source_root / "code.py"]
     files.extend(sorted((source_root / "fonts").glob("*.bdf")))
+    seen = {p.resolve() for p in files if p.exists()}
+    for screen_path in discover_screen_files(project_root, extra_screens).values():
+        resolved = screen_path.resolve()
+        if resolved not in seen:
+            files.append(screen_path)
+            seen.add(resolved)
     return files
 
 
-def source_revision(project_root: Path = PROJECT_ROOT) -> str:
+def source_revision(
+    project_root: Path = PROJECT_ROOT,
+    extra_screens: list[Path] | tuple[Path, ...] = (),
+) -> str:
     digest = hashlib.sha256()
-    for path in watched_files(project_root):
-        digest.update(str(path.relative_to(project_root)).encode("utf-8"))
+    for path in watched_files(project_root, extra_screens):
+        digest.update(_display_path(path, project_root).encode("utf-8"))
         try:
             digest.update(path.read_bytes())
         except OSError:
@@ -342,7 +552,10 @@ def source_revision(project_root: Path = PROJECT_ROOT) -> str:
     return digest.hexdigest()[:12]
 
 
-def build_display_config(project_root: Path = PROJECT_ROOT) -> dict[str, Any]:
+def build_display_config(
+    project_root: Path = PROJECT_ROOT,
+    extra_screens: list[Path] | tuple[Path, ...] = (),
+) -> dict[str, Any]:
     source_root = project_root / "Source"
     code_path = source_root / "code.py"
     try:
@@ -351,14 +564,16 @@ def build_display_config(project_root: Path = PROJECT_ROOT) -> dict[str, Any]:
         raise ConfigError(f"Unable to read {code_path}: {exc}") from exc
 
     values, width, height, layers = extract_source_config(source, code_path)
-    font_names = {layer["font"] for layer in layers}
+    roles = {layer["role"] for layer in layers}
+    missing_btc = sorted(REQUIRED_BTC_LAYERS - roles)
+    font_files = _discover_font_files(source_root, {layer["font"] for layer in layers})
     fonts = {
-        font_name: parse_bdf(_safe_font_path(source_root, font_name))
-        for font_name in sorted(font_names)
+        font_name: parse_bdf(font_path)
+        for font_name, font_path in font_files.items()
     }
 
     return {
-        "revision": source_revision(project_root),
+        "revision": source_revision(project_root, extra_screens),
         "display": {"width": width, "height": height},
         "source": {
             "path": "Source/code.py",
@@ -366,8 +581,11 @@ def build_display_config(project_root: Path = PROJECT_ROOT) -> dict[str, Any]:
         },
         "brightness": values.get("GLOBAL_DIM_LEVEL", 10),
         "btc": {
+            "available": len(missing_btc) == 0,
+            "missingLayers": missing_btc,
             "layers": {layer["role"]: layer for layer in layers},
         },
+        "screens": describe_screens(project_root, extra_screens),
         "fonts": fonts,
     }
 
@@ -381,9 +599,11 @@ class EmulatorHTTPServer(ThreadingHTTPServer):
         server_address: tuple[str, int],
         project_root: Path,
         web_root: Path = WEB_ROOT,
+        extra_screens: list[Path] | tuple[Path, ...] = (),
         verbose: bool = False,
     ) -> None:
         self.project_root = project_root.resolve()
+        self.extra_screens = tuple(Path(p).expanduser().resolve() for p in extra_screens)
         self.static_files = load_static_files(web_root)
         self.verbose = verbose
         super().__init__(server_address, EmulatorRequestHandler)
@@ -393,15 +613,21 @@ class EmulatorRequestHandler(BaseHTTPRequestHandler):
     server: EmulatorHTTPServer
 
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
         if path == "/api/config":
             self._serve_config()
             return
         if path == "/api/revision":
             self._send_json(
-                {"revision": source_revision(self.server.project_root)},
+                {"revision": source_revision(self.server.project_root, self.server.extra_screens)},
                 cache_control="no-store",
             )
+            return
+        if path == "/api/frame":
+            query = parse_qs(parsed.query)
+            screen_id = (query.get("screen") or [""])[0]
+            self._serve_frame(screen_id, {})
             return
         if path == "/api/health":
             self._send_json({"status": "ok"}, cache_control="no-store")
@@ -411,20 +637,74 @@ class EmulatorRequestHandler(BaseHTTPRequestHandler):
             return
         self.send_error(HTTPStatus.NOT_FOUND, "Not found")
 
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        path = urlparse(self.path).path
+        if path != "/api/frame":
+            self.send_error(HTTPStatus.NOT_FOUND, "Not found")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(min(length, 65536)) if length > 0 else b"{}"
+            body = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            self._send_json(
+                {"error": f"Invalid JSON request: {exc}"},
+                status=HTTPStatus.BAD_REQUEST,
+                cache_control="no-store",
+            )
+            return
+        if not isinstance(body, dict):
+            self._send_json(
+                {"error": "Request body must be a JSON object"},
+                status=HTTPStatus.BAD_REQUEST,
+                cache_control="no-store",
+            )
+            return
+        screen_id = str(body.get("screen", ""))
+        params = body.get("params") if isinstance(body.get("params"), dict) else {}
+        self._serve_frame(screen_id, params)
+
     def _serve_config(self) -> None:
         try:
-            config = build_display_config(self.server.project_root)
+            config = build_display_config(self.server.project_root, self.server.extra_screens)
         except ConfigError as exc:
             self._send_json(
                 {
                     "error": str(exc),
-                    "revision": source_revision(self.server.project_root),
+                    "revision": source_revision(self.server.project_root, self.server.extra_screens),
                 },
                 status=HTTPStatus.UNPROCESSABLE_ENTITY,
                 cache_control="no-store",
             )
             return
         self._send_json(config, cache_control="no-store")
+
+    def _serve_frame(self, screen_id: str, params: dict[str, Any]) -> None:
+        if not screen_id:
+            self._send_json(
+                {"error": "Missing screen identifier"},
+                status=HTTPStatus.BAD_REQUEST,
+                cache_control="no-store",
+            )
+            return
+        try:
+            frame = render_screen_frame(
+                screen_id,
+                params,
+                project_root=self.server.project_root,
+                extra_screens=self.server.extra_screens,
+            )
+        except (ConfigError, ScreenError) as exc:
+            self._send_json(
+                {
+                    "error": str(exc),
+                    "revision": source_revision(self.server.project_root, self.server.extra_screens),
+                },
+                status=HTTPStatus.UNPROCESSABLE_ENTITY,
+                cache_control="no-store",
+            )
+            return
+        self._send_json(frame, cache_control="no-store")
 
     def _serve_static(self, filename: str) -> None:
         try:
@@ -465,7 +745,7 @@ class EmulatorRequestHandler(BaseHTTPRequestHandler):
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Preview the BlockTron 64x32 display in a browser."
+        description="Preview BlockTron 64x32 displays and custom screen concepts in a browser."
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
@@ -474,6 +754,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         type=Path,
         default=PROJECT_ROOT,
         help="BlockTron checkout containing the Source directory to watch.",
+    )
+    parser.add_argument(
+        "--screen",
+        dest="screens",
+        action="append",
+        type=Path,
+        default=[],
+        help="Additional standalone concept screen script (.py) to load and watch.",
     )
     parser.add_argument("--verbose", action="store_true")
     return parser.parse_args(argv)
@@ -491,6 +779,7 @@ def main(argv: list[str] | None = None) -> int:
         server = EmulatorHTTPServer(
             (args.host, args.port),
             project_root=project_root,
+            extra_screens=args.screens,
             verbose=args.verbose,
         )
     except (ConfigError, OSError) as exc:
@@ -499,7 +788,7 @@ def main(argv: list[str] | None = None) -> int:
 
     host, port = server.server_address[:2]
     print(f"BlockTron emulator: http://{host}:{port}", flush=True)
-    print(f"Watching {code_path} and {code_path.parent / 'fonts' / '*.bdf'}")
+    print(f"Watching {code_path}, {code_path.parent / 'fonts' / '*.bdf'}, and concept screens")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
