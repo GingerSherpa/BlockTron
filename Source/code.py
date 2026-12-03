@@ -67,6 +67,56 @@ MOSCOW_COLOR = 0xFFFFFF
 STATUS_PIXEL_COLOR = 0x00FF00
 TICKER_COLOR = 0x6A0DAD
 TIME_COLOR = 0x6A0DAD
+DASHBOARD_TEXT_COLORS = (
+    (PRICE_TEXT_INDEX, PRICE_COLOR),
+    (BLOCKHEIGHT_TEXT_INDEX, BLOCKHEIGHT_COLOR),
+    (MOSCOW_TEXT_INDEX, MOSCOW_COLOR),
+    (STATUS_PIXEL_INDEX, STATUS_PIXEL_COLOR),
+    (TICKER_TEXT_INDEX, TICKER_COLOR),
+    (TIME_TEXT_INDEX, TIME_COLOR),
+)
+
+# ------------------------- Auto Night Dimming ---------------------------------
+# Optional schedule to automatically lower LED brightness overnight.
+NIGHT_DIM_ENABLED = False       # Set True (or enable via cloud settings) to activate
+NIGHT_DIM_START_HOUR = 23       # Local hour (0-23) when night dimming begins
+NIGHT_DIM_END_HOUR = 7          # Local hour (0-23) when normal brightness resumes
+NIGHT_DIM_LEVEL = 2             # Brightness level (1..10) during night hours
+NIGHT_DIM_CHECK_INTERVAL = 60   # Seconds between night-dim schedule checks
+
+# ------------------------- Network Stats Screens ------------------------------
+# Shared 64x32 bitmap rotates Halving Countdown, Mempool Fees, and Difficulty
+# Adjustment screens alongside the dashboard, 24h chart, and Fear & Greed gauge.
+HALVING_ENABLED = True
+HALVING_SHOW_FOR = 25           # Seconds the halving countdown stays on screen
+HALVING_INTERVAL = 210000       # Blocks per Bitcoin halving epoch
+
+MEMPOOL_ENABLED = True
+MEMPOOL_SHOW_FOR = 20           # Seconds the mempool fees screen stays on screen
+MEMPOOL_REFRESH_INTERVAL = 180  # Seconds between mempool.space fee fetches
+MEMPOOL_FEES_API_URL = "https://mempool.space/api/v1/fees/recommended"
+
+DIFFICULTY_ENABLED = True
+DIFFICULTY_SHOW_FOR = 20        # Seconds the difficulty gauge stays on screen
+DIFFICULTY_REFRESH_INTERVAL = 900  # Seconds between mempool.space difficulty fetches
+DIFFICULTY_API_URL = "https://mempool.space/api/v1/difficulty-adjustment"
+
+STATS_COLORS = (
+    0xFFFFFF,  # 1: white
+    0xFF7A00,  # 2: Bitcoin orange
+    0x00E676,  # 3: green
+    0xFF3030,  # 4: red
+    0xFFD000,  # 5: amber
+    0x38B6FF,  # 6: cyan
+    0x666666,  # 7: dim gray
+)
+STATS_WHITE = 1
+STATS_ORANGE = 2
+STATS_GREEN = 3
+STATS_RED = 4
+STATS_AMBER = 5
+STATS_CYAN = 6
+STATS_DIM = 7
 
 # ------------------------- Fear & Greed Gauge ---------------------------------
 # Set FEAR_GREED_ENABLED = True to rotate a Fear & Greed index gauge
@@ -114,7 +164,11 @@ last_gc_check = time.monotonic()
 last_settings_fetch = time.monotonic()
 last_time_update = time.monotonic()
 last_ota_check = time.monotonic()
+last_night_dim_check = None
+last_mempool_fetch = None
+last_difficulty_fetch = None
 current_time_display = "0000"  # Initialize with a default value
+active_dim_level = GLOBAL_DIM_LEVEL
 
 last_displayed_btc_price = None
 last_displayed_block_height = None
@@ -123,6 +177,13 @@ ticker_message = None
 fear_greed_value = None
 last_fear_greed_fetch = None
 fear_greed_visible = False
+mempool_fees = None
+difficulty_data = None
+network_stats_visible = False
+network_stats_render_key = None
+network_stats_bitmap = None
+network_stats_palette = None
+network_stats_grid = None
 display_mode = "dashboard"
 display_mode_started = time.monotonic()
 price_chart_open = array("I", [0] * PRICE_CHART_BUCKET_COUNT)
@@ -256,6 +317,10 @@ def fetch_cloud_settings():
     global conf_display_chart_fill_enabled
     global conf_display_chart_duration
     global api_chart_history_url
+    global NIGHT_DIM_ENABLED
+    global NIGHT_DIM_START_HOUR
+    global NIGHT_DIM_END_HOUR
+    global NIGHT_DIM_LEVEL
 
     try:
         timed_print(f"Fetching settings from {settings_url}...")
@@ -333,6 +398,32 @@ def fetch_cloud_settings():
             )
             if isinstance(chart_history_url, str):
                 api_chart_history_url = chart_history_url.strip()
+            night_dim_enabled = settings_json.get(
+                "conf_display_night_dim_enabled", NIGHT_DIM_ENABLED
+            )
+            if isinstance(night_dim_enabled, bool):
+                NIGHT_DIM_ENABLED = night_dim_enabled
+            night_dim_start = settings_json.get("conf_display_night_dim_start_hour")
+            if (
+                isinstance(night_dim_start, int)
+                and not isinstance(night_dim_start, bool)
+                and 0 <= night_dim_start <= 23
+            ):
+                NIGHT_DIM_START_HOUR = night_dim_start
+            night_dim_end = settings_json.get("conf_display_night_dim_end_hour")
+            if (
+                isinstance(night_dim_end, int)
+                and not isinstance(night_dim_end, bool)
+                and 0 <= night_dim_end <= 23
+            ):
+                NIGHT_DIM_END_HOUR = night_dim_end
+            night_dim_level = settings_json.get("conf_display_night_dim_level")
+            if (
+                isinstance(night_dim_level, int)
+                and not isinstance(night_dim_level, bool)
+                and 1 <= night_dim_level <= 10
+            ):
+                NIGHT_DIM_LEVEL = night_dim_level
 
             timed_print("Cloud settings have been updated.")
         else:
@@ -482,7 +573,7 @@ def setup_fear_greed_gauge():
     fear_greed_bitmap = displayio.Bitmap(64, 32, 7)
     fear_greed_palette = displayio.Palette(7)
     fear_greed_palette[0] = 0x000000
-    fear_greed_palette[GAUGE_WHITE_INDEX] = dim_color(0xFFFFFF, GLOBAL_DIM_LEVEL)
+    fear_greed_palette[GAUGE_WHITE_INDEX] = dim_color(0xFFFFFF, active_dim_level)
     _build_fear_greed_arc()
     fear_greed_grid = displayio.TileGrid(
         fear_greed_bitmap, pixel_shader=fear_greed_palette
@@ -492,26 +583,51 @@ def setup_fear_greed_gauge():
     gc.collect()
 
 
+def _update_price_chart_palette(level):
+    if price_chart_palette is None:
+        return
+    price_chart_palette[0] = 0x000000
+    price_chart_palette[1] = dim_color(PRICE_CHART_LINE_COLOR, level)
+    price_chart_palette[2] = dim_color(PRICE_CHART_UP_COLOR, level)
+    price_chart_palette[3] = dim_color(PRICE_CHART_DOWN_COLOR, level)
+    price_chart_palette[4] = dim_color(0xFFFFFF, level)
+    subdued = max(1, round(level * 0.4))
+    for chart_color_index, chart_color in enumerate(
+        (PRICE_CHART_LINE_COLOR, PRICE_CHART_UP_COLOR, PRICE_CHART_DOWN_COLOR)
+    ):
+        price_chart_palette[5 + chart_color_index] = dim_color(chart_color, subdued)
+    price_chart_palette[PRICE_CHART_LOADING_COLOR_INDEX] = dim_color(0xFFFFFF, subdued)
+
+
+def _update_network_stats_palette(level):
+    if network_stats_palette is None:
+        return
+    network_stats_palette[0] = 0x000000
+    for idx, color in enumerate(STATS_COLORS, start=1):
+        palette_level = max(1, round(level * 0.45)) if idx == STATS_DIM else level
+        network_stats_palette[idx] = dim_color(color, palette_level)
+
+
+def setup_network_stats_display():
+    global network_stats_bitmap, network_stats_palette, network_stats_grid
+    network_stats_bitmap = displayio.Bitmap(64, 32, len(STATS_COLORS) + 1)
+    network_stats_palette = displayio.Palette(len(STATS_COLORS) + 1)
+    _update_network_stats_palette(active_dim_level)
+    network_stats_grid = displayio.TileGrid(
+        network_stats_bitmap, pixel_shader=network_stats_palette
+    )
+    network_stats_grid.hidden = True
+    matrixportal.display.root_group.append(network_stats_grid)
+    gc.collect()
+
+
 chart_loading_font = bitmap_font.load_font(FEAR_GREED_FONT)
-chart_loading_font.load_glyphs("0123456789 EXTRMFAGDHLNOI")
+chart_loading_font.load_glyphs("0123456789 +-.,/%~ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 chart_header_font = bitmap_font.load_font("/fonts/5x8-lean.bdf")
-chart_header_font.load_glyphs("0123456789+-.%K")
+chart_header_font.load_glyphs("0123456789+-.%K,")
 price_chart_bitmap = displayio.Bitmap(64, 32, 9)
 price_chart_palette = displayio.Palette(9)
-price_chart_palette[0] = 0x000000
-price_chart_palette[1] = dim_color(PRICE_CHART_LINE_COLOR, GLOBAL_DIM_LEVEL)
-price_chart_palette[2] = dim_color(PRICE_CHART_UP_COLOR, GLOBAL_DIM_LEVEL)
-price_chart_palette[3] = dim_color(PRICE_CHART_DOWN_COLOR, GLOBAL_DIM_LEVEL)
-price_chart_palette[4] = dim_color(0xFFFFFF, GLOBAL_DIM_LEVEL)
-for chart_color_index, chart_color in enumerate(
-    (PRICE_CHART_LINE_COLOR, PRICE_CHART_UP_COLOR, PRICE_CHART_DOWN_COLOR)
-):
-    price_chart_palette[5 + chart_color_index] = dim_color(
-        chart_color, max(1, round(GLOBAL_DIM_LEVEL * 0.4))
-    )
-price_chart_palette[PRICE_CHART_LOADING_COLOR_INDEX] = dim_color(
-    0xFFFFFF, max(1, round(GLOBAL_DIM_LEVEL * 0.4))
-)
+_update_price_chart_palette(active_dim_level)
 price_chart_grid = displayio.TileGrid(
     price_chart_bitmap, pixel_shader=price_chart_palette
 )
@@ -520,6 +636,9 @@ matrixportal.display.root_group.append(price_chart_grid)
 
 if FEAR_GREED_ENABLED:
     setup_fear_greed_gauge()
+
+if HALVING_ENABLED or MEMPOOL_ENABLED or DIFFICULTY_ENABLED:
+    setup_network_stats_display()
 
 # -----------------------------------------------------------------------------
 #                              HELPER FUNCTIONS
@@ -1212,12 +1331,13 @@ def _draw_gauge_text(text, x, top, color_index):
 def render_fear_greed_gauge():
     value = fear_greed_value
     active = _fear_greed_zone_index(value)
-    idle_level = max(1, round(GLOBAL_DIM_LEVEL * FEAR_GREED_IDLE_DIM_LEVEL / 10))
+    idle_level = max(1, round(active_dim_level * FEAR_GREED_IDLE_DIM_LEVEL / 10))
+    fear_greed_palette[GAUGE_WHITE_INDEX] = dim_color(0xFFFFFF, active_dim_level)
     for index, zone in enumerate(FEAR_GREED_ZONES):
-        level = GLOBAL_DIM_LEVEL if index == active else idle_level
+        level = active_dim_level if index == active else idle_level
         fear_greed_palette[1 + index] = dim_color(zone[2], level)
     fear_greed_palette[GAUGE_LABEL_INDEX] = dim_color(
-        FEAR_GREED_ZONES[active][2], GLOBAL_DIM_LEVEL
+        FEAR_GREED_ZONES[active][2], active_dim_level
     )
 
     # Clear the needle area inside the arc and the text row beneath it.
@@ -1272,18 +1392,512 @@ def update_fear_greed(current_time):
                     render_fear_greed_gauge()
 
 
+def _is_night_dim_hour(hour, start_hour, end_hour):
+    """Return True when local hour falls inside [start_hour, end_hour)."""
+    if start_hour == end_hour:
+        return False
+    if start_hour < end_hour:
+        return start_hour <= hour < end_hour
+    return hour >= start_hour or hour < end_hour
+
+
+def get_target_dim_level(local_hour=None):
+    """Determine the target brightness level (1..10) for the current local hour."""
+    if not NIGHT_DIM_ENABLED:
+        return max(1, min(int(GLOBAL_DIM_LEVEL), 10))
+    if local_hour is None:
+        local_hour = get_local_time_struct().tm_hour
+    if _is_night_dim_hour(local_hour, NIGHT_DIM_START_HOUR, NIGHT_DIM_END_HOUR):
+        return max(1, min(int(NIGHT_DIM_LEVEL), 10))
+    return max(1, min(int(GLOBAL_DIM_LEVEL), 10))
+
+
+def apply_dim_level(level):
+    """Re-apply brightness level to dashboard text and all bitmap palettes."""
+    global active_dim_level
+    active_dim_level = max(1, min(int(level), 10))
+    for text_index, color in DASHBOARD_TEXT_COLORS:
+        try:
+            matrixportal.set_text_color(dim_color(color, active_dim_level), text_index)
+        except Exception:
+            pass
+    _update_price_chart_palette(active_dim_level)
+    _update_network_stats_palette(active_dim_level)
+    if fear_greed_palette is not None:
+        fear_greed_palette[GAUGE_WHITE_INDEX] = dim_color(0xFFFFFF, active_dim_level)
+        if fear_greed_value is not None:
+            active = _fear_greed_zone_index(fear_greed_value)
+            idle_level = max(1, round(active_dim_level * FEAR_GREED_IDLE_DIM_LEVEL / 10))
+            for index, zone in enumerate(FEAR_GREED_ZONES):
+                band_level = active_dim_level if index == active else idle_level
+                fear_greed_palette[1 + index] = dim_color(zone[2], band_level)
+            fear_greed_palette[GAUGE_LABEL_INDEX] = dim_color(
+                FEAR_GREED_ZONES[active][2], active_dim_level
+            )
+
+
+def update_night_dimming(current_time, force=False):
+    """Check the night-dim schedule periodically and apply level changes."""
+    global last_night_dim_check
+    if (
+        not force
+        and last_night_dim_check is not None
+        and current_time - last_night_dim_check < NIGHT_DIM_CHECK_INTERVAL
+    ):
+        return
+    last_night_dim_check = current_time
+    try:
+        target = get_target_dim_level()
+    except Exception as e:
+        timed_print("Night dim check Err:", e)
+        return
+    if target != active_dim_level:
+        apply_dim_level(target)
+        timed_print(f"Brightness dim level: {active_dim_level}")
+
+
+def _measure_bitmap_text(font, text, tight=False):
+    width = 0
+    cursor = 0
+    top = 0
+    for character in text:
+        glyph = font.get_glyph(ord(character))
+        if glyph is None:
+            continue
+        top = min(top, -glyph.height - glyph.dy)
+        if tight:
+            advance = 2 if character == " " else glyph.width + 1
+            width = max(width, cursor + glyph.width)
+        else:
+            advance = max(glyph.shift_x, glyph.dx + glyph.width + 1)
+            width = max(width, cursor + glyph.shift_x, cursor + glyph.dx + glyph.width)
+        cursor += advance
+    return width, top
+
+
+def _draw_bitmap_text(bitmap, font, text, x, top, color_index, tight=False):
+    _, text_top = _measure_bitmap_text(font, text, tight=tight)
+    cursor = x
+    for character in text:
+        glyph = font.get_glyph(ord(character))
+        if glyph is None:
+            continue
+        glyph_y = top + (-glyph.height - glyph.dy - text_top)
+        x_offset = 0 if tight else glyph.dx
+        for row in range(glyph.height):
+            for column in range(glyph.width):
+                if glyph.bitmap[column, row]:
+                    px = cursor + x_offset + column
+                    py = glyph_y + row
+                    if 0 <= px < 64 and 0 <= py < 32:
+                        bitmap[px, py] = color_index
+        if tight:
+            cursor += 2 if character == " " else glyph.width + 1
+        else:
+            cursor += max(glyph.shift_x, glyph.dx + glyph.width + 1)
+
+
+def _draw_progress_bar(
+    bitmap, x, y, width, height, progress, fill_color, track_color, show_ticks=True
+):
+    clamped = max(0.0, min(float(progress), 1.0))
+    for col in range(x, x + width):
+        bitmap[col, y] = track_color
+        bitmap[col, y + height - 1] = track_color
+    for row in range(y, y + height):
+        bitmap[x, row] = track_color
+        bitmap[x + width - 1, row] = track_color
+    inner_width = max(0, width - 2)
+    filled = round(inner_width * clamped)
+    # Quarter-epoch tick markers on the unfilled portion of the track
+    if show_ticks and height >= 4:
+        for quarter in (1, 2, 3):
+            tick_x = x + 1 + (inner_width * quarter) // 4
+            if tick_x > x + filled:
+                bitmap[tick_x, y + 1] = track_color
+                bitmap[tick_x, y + height - 2] = track_color
+    for col in range(x + 1, x + 1 + filled):
+        for row in range(y + 1, y + height - 1):
+            bitmap[col, row] = fill_color
+
+
+def _halving_stats(block_height):
+    epoch = block_height // HALVING_INTERVAL
+    blocks_into = block_height % HALVING_INTERVAL
+    blocks_left = HALVING_INTERVAL - blocks_into
+    progress = blocks_into / HALVING_INTERVAL
+    days_left = max(0, round(blocks_left * 10 / 1440))
+    next_subsidy = 50.0 / (2 ** (epoch + 1))
+    return epoch, blocks_left, progress, days_left, next_subsidy
+
+
+def render_halving_screen(block_height):
+    """Render Bitcoin halving countdown, progress bar, and next subsidy."""
+    if network_stats_bitmap is None or block_height is None or block_height <= 0:
+        return
+    network_stats_bitmap.fill(0)
+    _, blocks_left, progress, days_left, next_subsidy = _halving_stats(block_height)
+
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "HALVING", 2, 1, STATS_ORANGE, tight=True
+    )
+    pct_text = "{:.1f}%".format(progress * 100)
+    pct_w, _ = _measure_bitmap_text(chart_loading_font, pct_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        pct_text,
+        62 - pct_w,
+        1,
+        STATS_WHITE,
+        tight=True,
+    )
+
+    blocks_text = "{:,}".format(blocks_left)
+    blocks_w, _ = _measure_bitmap_text(chart_header_font, blocks_text, tight=True)
+    unit_text = "BLK"
+    unit_w, _ = _measure_bitmap_text(chart_loading_font, unit_text, tight=True)
+    total_w = blocks_w + 3 + unit_w
+    start_x = max(1, (64 - total_w) // 2)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_header_font,
+        blocks_text,
+        start_x,
+        9,
+        STATS_WHITE,
+        tight=True,
+    )
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        unit_text,
+        start_x + blocks_w + 3,
+        10,
+        STATS_CYAN,
+        tight=True,
+    )
+
+    _draw_progress_bar(
+        network_stats_bitmap, 2, 18, 60, 6, progress, STATS_ORANGE, STATS_DIM
+    )
+
+    days_text = "~{}D".format(days_left)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, days_text, 2, 26, STATS_CYAN, tight=True
+    )
+    subsidy_text = (
+        "{:.2f}BTC".format(next_subsidy)
+        if next_subsidy >= 1.0
+        else "{:.3f}B".format(next_subsidy)
+    )
+    sub_w, _ = _measure_bitmap_text(chart_loading_font, subsidy_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        subsidy_text,
+        62 - sub_w,
+        26,
+        STATS_AMBER,
+        tight=True,
+    )
+
+
+def fetch_mempool_fees():
+    """Fetch recommended fees (sat/vB) from mempool.space (non-fatal)."""
+    response = None
+    try:
+        response = matrixportal.network.requests.get(MEMPOOL_FEES_API_URL, timeout=10)
+        if response.status_code != 200:
+            timed_print("Mempool fees bad status:", response.status_code)
+            return None
+        data = response.json()
+        if not isinstance(data, dict):
+            return None
+        hour_fee = data.get("hourFee")
+        half_hour_fee = data.get("halfHourFee")
+        fastest_fee = data.get("fastestFee")
+        if any(
+            v is None or isinstance(v, bool)
+            for v in (hour_fee, half_hour_fee, fastest_fee)
+        ):
+            return None
+        parsed = (
+            max(0, int(round(float(hour_fee)))),
+            max(0, int(round(float(half_hour_fee)))),
+            max(0, int(round(float(fastest_fee)))),
+        )
+        return parsed
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        timed_print("Mempool fees Err:", e)
+        return None
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+
+
+def update_mempool_fees(current_time):
+    """Refresh mempool.space recommended fees independently of rotation."""
+    global mempool_fees, last_mempool_fetch, network_stats_render_key
+    if not MEMPOOL_ENABLED:
+        return
+    if (
+        last_mempool_fetch is None
+        or current_time - last_mempool_fetch >= MEMPOOL_REFRESH_INTERVAL
+    ):
+        fees = fetch_mempool_fees()
+        last_mempool_fetch = current_time
+        if fees is not None:
+            timed_print(f"Mempool fees (sat/vB): low={fees[0]}, med={fees[1]}, fast={fees[2]}")
+            if fees != mempool_fees:
+                mempool_fees = fees
+                if display_mode == "mempool":
+                    network_stats_render_key = None
+                    render_network_stats("mempool")
+
+
+def render_mempool_screen(fees):
+    """Render LOW / MED / FAST sat/vB fees and fee-pressure blocks."""
+    if network_stats_bitmap is None or fees is None:
+        return
+    network_stats_bitmap.fill(0)
+    hour_fee, half_hour_fee, fastest_fee = fees
+
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "MEMPOOL", 2, 1, STATS_CYAN, tight=True
+    )
+    unit_w, _ = _measure_bitmap_text(chart_loading_font, "SAT/VB", tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        "SAT/VB",
+        62 - unit_w,
+        1,
+        STATS_DIM,
+        tight=True,
+    )
+
+    fast_color = STATS_RED if fastest_fee >= 30 else STATS_ORANGE
+    tiers = (
+        ("LOW", hour_fee, STATS_GREEN, 2),
+        ("MED", half_hour_fee, STATS_AMBER, 23),
+        ("FAST", fastest_fee, fast_color, 44),
+    )
+    max_fee = max(fastest_fee, half_hour_fee, hour_fee, 1)
+    slot_w = 18
+
+    for label, fee, color, slot_x in tiers:
+        lbl_w, _ = _measure_bitmap_text(chart_loading_font, label, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            label,
+            slot_x + (slot_w - lbl_w) // 2,
+            9,
+            color,
+            tight=True,
+        )
+        fee_text = str(fee) if fee < 1000 else "{:.0f}K".format(fee / 1000)
+        val_font = chart_header_font if len(fee_text) <= 3 else chart_loading_font
+        val_top = 16 if val_font is chart_header_font else 17
+        val_w, _ = _measure_bitmap_text(val_font, fee_text, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            val_font,
+            fee_text,
+            slot_x + max(0, (slot_w - val_w) // 2),
+            val_top,
+            STATS_WHITE,
+            tight=True,
+        )
+        ratio = max(0.2, min(1.0, fee / max_fee))
+        _draw_progress_bar(
+            network_stats_bitmap,
+            slot_x,
+            25,
+            slot_w,
+            6,
+            ratio,
+            color,
+            STATS_DIM,
+            show_ticks=False,
+        )
+
+
+def fetch_difficulty_adjustment():
+    """Fetch Bitcoin difficulty epoch progress from mempool.space (non-fatal)."""
+    response = None
+    try:
+        response = matrixportal.network.requests.get(DIFFICULTY_API_URL, timeout=10)
+        if response.status_code != 200:
+            timed_print("Difficulty bad status:", response.status_code)
+            return None
+        data = response.json()
+        if not isinstance(data, dict):
+            return None
+        progress_pct = data.get("progressPercent")
+        diff_change = data.get("difficultyChange")
+        remaining_blocks = data.get("remainingBlocks")
+        if any(
+            v is None or isinstance(v, bool)
+            for v in (progress_pct, diff_change, remaining_blocks)
+        ):
+            return None
+        progress_pct = max(0.0, min(100.0, float(progress_pct)))
+        diff_change = float(diff_change)
+        remaining_blocks = max(0, int(round(float(remaining_blocks))))
+        remaining_ms = data.get("remainingTime")
+        if remaining_ms is not None and not isinstance(remaining_ms, bool):
+            remaining_days = max(0.0, float(remaining_ms) / 86400000.0)
+        else:
+            remaining_days = max(0.0, remaining_blocks * 10.0 / 1440.0)
+        return (progress_pct, diff_change, remaining_blocks, remaining_days)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        timed_print("Difficulty Err:", e)
+        return None
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+
+
+def update_difficulty_adjustment(current_time):
+    """Refresh difficulty epoch data independently of display rotation."""
+    global difficulty_data, last_difficulty_fetch, network_stats_render_key
+    if not DIFFICULTY_ENABLED:
+        return
+    if (
+        last_difficulty_fetch is None
+        or current_time - last_difficulty_fetch >= DIFFICULTY_REFRESH_INTERVAL
+    ):
+        parsed = fetch_difficulty_adjustment()
+        last_difficulty_fetch = current_time
+        if parsed is not None:
+            timed_print(
+                f"Difficulty adj: {parsed[1]:+.2f}% ({parsed[0]:.1f}%, {parsed[2]} blk)"
+            )
+            if parsed != difficulty_data:
+                difficulty_data = parsed
+                if display_mode == "difficulty":
+                    network_stats_render_key = None
+                    render_network_stats("difficulty")
+
+
+def render_difficulty_screen(diff_data):
+    """Render Bitcoin difficulty retarget estimate and epoch progress bar."""
+    if network_stats_bitmap is None or diff_data is None:
+        return
+    network_stats_bitmap.fill(0)
+    progress_pct, diff_change, remaining_blocks, remaining_days = diff_data
+    trend_color = STATS_GREEN if diff_change >= 0 else STATS_RED
+
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "DIFF", 2, 1, STATS_CYAN, tight=True
+    )
+    pct_text = "{:.1f}%".format(progress_pct)
+    pct_w, _ = _measure_bitmap_text(chart_loading_font, pct_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        pct_text,
+        62 - pct_w,
+        1,
+        STATS_WHITE,
+        tight=True,
+    )
+
+    change_text = "{:+.1f}%".format(diff_change)
+    chg_w, _ = _measure_bitmap_text(chart_header_font, change_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_header_font,
+        change_text,
+        max(1, (64 - chg_w) // 2),
+        9,
+        trend_color,
+        tight=True,
+    )
+
+    _draw_progress_bar(
+        network_stats_bitmap, 2, 18, 60, 6, progress_pct / 100.0, trend_color, STATS_DIM
+    )
+
+    blk_text = "{} BLK".format(remaining_blocks)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, blk_text, 2, 26, STATS_WHITE, tight=True
+    )
+    if remaining_days >= 1.0:
+        eta_text = "~{:.1f}D".format(remaining_days)
+    else:
+        eta_text = "~{}H".format(max(1, round(remaining_days * 24)))
+    eta_w, _ = _measure_bitmap_text(chart_loading_font, eta_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        eta_text,
+        62 - eta_w,
+        26,
+        STATS_AMBER,
+        tight=True,
+    )
+
+
+def render_network_stats(mode):
+    """Render the active network-stats screen into the shared bitmap when changed."""
+    global network_stats_render_key
+    if mode == "halving":
+        render_key = ("halving", last_displayed_block_height)
+    elif mode == "mempool":
+        render_key = ("mempool", mempool_fees)
+    elif mode == "difficulty":
+        render_key = ("difficulty", difficulty_data)
+    else:
+        return
+    if render_key == network_stats_render_key:
+        return
+    if mode == "halving":
+        render_halving_screen(last_displayed_block_height)
+    elif mode == "mempool":
+        render_mempool_screen(mempool_fees)
+    elif mode == "difficulty":
+        render_difficulty_screen(difficulty_data)
+    network_stats_render_key = render_key
+
+
 def update_display_mode(current_time):
     global display_mode, display_mode_started, fear_greed_visible, chart_visible
+    global network_stats_visible
 
     gauge_ready = FEAR_GREED_ENABLED and fear_greed_value is not None
     chart_ready = conf_display_chart_enabled and (
         price_chart_count > 0
         or PRICE_CHART_PHOTO_MODE and len(PRICE_CHART_PHOTO_PRICES) > 0
     )
-    gauge_duration = max(int(FEAR_GREED_SHOW_FOR), 1) if gauge_ready else 0
-    chart_duration = max(int(conf_display_chart_duration), 1) if chart_ready else 0
+    halving_ready = (
+        HALVING_ENABLED
+        and last_displayed_block_height is not None
+        and last_displayed_block_height > 0
+    )
+    mempool_ready = MEMPOOL_ENABLED and mempool_fees is not None
+    difficulty_ready = DIFFICULTY_ENABLED and difficulty_data is not None
+
+    feature_schedule = (
+        ("24h chart", chart_ready, max(int(conf_display_chart_duration), 1)),
+        ("fear & greed", gauge_ready, max(int(FEAR_GREED_SHOW_FOR), 1)),
+        ("halving", halving_ready, max(int(HALVING_SHOW_FOR), 1)),
+        ("mempool", mempool_ready, max(int(MEMPOOL_SHOW_FOR), 1)),
+        ("difficulty", difficulty_ready, max(int(DIFFICULTY_SHOW_FOR), 1)),
+    )
+    total_feature_duration = sum(
+        duration for _, ready, duration in feature_schedule if ready
+    )
     dashboard_duration = max(
-        int(FEAR_GREED_SHOW_EVERY) - gauge_duration - chart_duration, 1
+        int(FEAR_GREED_SHOW_EVERY) - total_feature_duration, 1
     )
     elapsed = current_time - display_mode_started
     next_mode = display_mode
@@ -1294,32 +1908,50 @@ def update_display_mode(current_time):
         next_mode = "fear & greed"
     elif display_mode == "dashboard":
         if elapsed >= dashboard_duration:
-            if chart_ready:
-                next_mode = "24h chart"
-            elif gauge_ready:
-                next_mode = "fear & greed"
-    elif display_mode == "24h chart":
-        if not chart_ready or elapsed >= chart_duration:
-            next_mode = "fear & greed" if gauge_ready else "dashboard"
-    elif not gauge_ready or elapsed >= gauge_duration:
-        next_mode = "dashboard"
+            for mode_name, ready, _ in feature_schedule:
+                if ready:
+                    next_mode = mode_name
+                    break
+    else:
+        current_index = None
+        for idx, (mode_name, ready, duration) in enumerate(feature_schedule):
+            if mode_name == display_mode:
+                current_index = idx
+                if not ready or elapsed >= duration:
+                    next_mode = "dashboard"
+                    for next_name, next_ready, _ in feature_schedule[idx + 1 :]:
+                        if next_ready:
+                            next_mode = next_name
+                            break
+                break
+        if current_index is None:
+            next_mode = "dashboard"
 
     if next_mode != display_mode:
         display_mode = next_mode
         display_mode_started = current_time
         fear_greed_visible = display_mode == "fear & greed"
         chart_visible = display_mode == "24h chart"
+        network_stats_visible = display_mode in ("halving", "mempool", "difficulty")
         if fear_greed_visible:
             render_fear_greed_gauge()
         elif chart_visible:
             render_price_chart()
+        elif network_stats_visible:
+            render_network_stats(display_mode)
         timed_print("Display mode:", display_mode)
 
     if fear_greed_grid is not None:
         fear_greed_grid.hidden = not fear_greed_visible
     price_chart_grid.hidden = not chart_visible
+    if network_stats_grid is not None:
+        network_stats_grid.hidden = not network_stats_visible
     for layer in matrixportal.display.root_group:
-        if layer is not fear_greed_grid and layer is not price_chart_grid:
+        if (
+            layer is not fear_greed_grid
+            and layer is not price_chart_grid
+            and layer is not network_stats_grid
+        ):
             layer.hidden = display_mode != "dashboard"
 
 
@@ -1502,6 +2134,8 @@ while True:
             if block_height != last_displayed_block_height:
                 matrixportal.set_text(f"{block_height}", BLOCKHEIGHT_TEXT_INDEX)
                 last_displayed_block_height = block_height
+                if display_mode == "halving":
+                    render_network_stats("halving")
             if conf_display_enable_moscow_time:
                 if moscow_time != last_displayed_moscow_time:
                     matrixportal.set_text(f"{moscow_time}", MOSCOW_TEXT_INDEX)
@@ -1525,6 +2159,9 @@ while True:
                 last_displayed_moscow_time = None
         last_data_fetch = current_time
     update_fear_greed(current_time)
+    update_mempool_fees(current_time)
+    update_difficulty_adjustment(current_time)
+    update_night_dimming(current_time)
     current_time = time.monotonic()
     update_display_mode(current_time)
     # **Conditional Display: Ticker or Time**
@@ -1568,6 +2205,7 @@ while True:
     # Periodically fetch cloud settings
     if current_time - last_settings_fetch >= api_settings_refresh_interval:
         fetch_cloud_settings()
+        update_night_dimming(current_time, force=True)
         last_settings_fetch = current_time
     # Check for garbage collection
     maybe_collect_garbage(current_time)
