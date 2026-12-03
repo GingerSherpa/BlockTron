@@ -10,6 +10,15 @@ from unittest.mock import Mock
 CODE_PATH = Path(__file__).resolve().parents[2] / "Source" / "code.py"
 TREE = ast.parse(CODE_PATH.read_text(), filename=str(CODE_PATH))
 FUNCTIONS = {
+    "dim_color", "_fear_greed_zone_index",
+    "_update_price_chart_palette", "_update_network_stats_palette",
+    "_is_night_dim_hour", "get_target_dim_level", "apply_dim_level",
+    "update_night_dimming",
+    "_measure_bitmap_text", "_draw_bitmap_text", "_draw_progress_bar",
+    "_halving_stats", "render_halving_screen",
+    "fetch_mempool_fees", "update_mempool_fees", "render_mempool_screen",
+    "fetch_difficulty_adjustment", "update_difficulty_adjustment",
+    "render_difficulty_screen", "render_network_stats",
     "_chart_index", "_append_chart_bucket", "_reset_chart_history",
     "record_chart_price", "_chart_x", "_chart_y", "_draw_chart_line",
     "_chart_candle", "_chart_close", "render_price_chart", "update_display_mode",
@@ -21,8 +30,20 @@ FUNCTIONS = {
     "fetch_chart_history", "maybe_backfill_chart_history",
 }
 STATE_NAMES = {
+    "GLOBAL_DIM_LEVEL", "active_dim_level", "last_night_dim_check",
+    "PRICE_TEXT_INDEX", "BLOCKHEIGHT_TEXT_INDEX", "MOSCOW_TEXT_INDEX",
+    "STATUS_PIXEL_INDEX", "TICKER_TEXT_INDEX", "TIME_TEXT_INDEX",
+    "PRICE_COLOR", "BLOCKHEIGHT_COLOR", "MOSCOW_COLOR",
+    "STATUS_PIXEL_COLOR", "TICKER_COLOR", "TIME_COLOR",
+    "DASHBOARD_TEXT_COLORS",
+    "GAUGE_WHITE_INDEX", "GAUGE_LABEL_INDEX",
     "display_mode", "display_mode_started", "chart_visible",
     "fear_greed_visible", "fear_greed_value", "last_fear_greed_fetch",
+    "last_displayed_block_height",
+    "mempool_fees", "last_mempool_fetch",
+    "difficulty_data", "last_difficulty_fetch",
+    "network_stats_visible", "network_stats_render_key",
+    "network_stats_bitmap", "network_stats_palette", "network_stats_grid",
     "api_chart_history_url", "device_id", "device_api_key",
 }
 
@@ -69,7 +90,10 @@ def firmware_namespace():
         elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
             name = node.targets[0].id
             if (
-                name.startswith(("PRICE_CHART_", "FEAR_GREED_", "conf_display_chart_"))
+                name.startswith((
+                    "PRICE_CHART_", "FEAR_GREED_", "conf_display_chart_",
+                    "NIGHT_DIM_", "HALVING_", "MEMPOOL_", "DIFFICULTY_", "STATS_",
+                ))
                 or name in STATE_NAMES
                 or name.startswith("price_chart_")
                 and name not in ("price_chart_bitmap", "price_chart_palette", "price_chart_grid")
@@ -80,22 +104,32 @@ def firmware_namespace():
     dashboard = SimpleNamespace(hidden=False)
     chart_grid = SimpleNamespace(hidden=True)
     gauge_grid = SimpleNamespace(hidden=True)
+    stats_grid = SimpleNamespace(hidden=True)
     namespace.update(
         price_chart_bitmap=Bitmap(),
+        price_chart_palette=[0] * 9,
+        fear_greed_palette=[0] * 7,
+        network_stats_bitmap=Bitmap(),
+        network_stats_palette=[0] * (len(namespace["STATS_COLORS"]) + 1),
         chart_header_font=load_bdf_font("5x8-lean.bdf"),
         chart_loading_font=load_bdf_font("4x6-lean.bdf"),
         price_chart_grid=chart_grid,
         fear_greed_grid=gauge_grid,
+        network_stats_grid=stats_grid,
         fear_greed_value=13,
+        get_local_time_struct=Mock(return_value=SimpleNamespace(tm_hour=14, tm_min=0)),
         matrixportal=SimpleNamespace(
-            display=SimpleNamespace(root_group=[dashboard, chart_grid, gauge_grid]),
+            display=SimpleNamespace(root_group=[dashboard, chart_grid, gauge_grid, stats_grid]),
             set_text=Mock(),
-            network=SimpleNamespace(requests=SimpleNamespace(post=Mock())),
+            set_text_color=Mock(),
+            network=SimpleNamespace(requests=SimpleNamespace(post=Mock(), get=Mock())),
         ),
         render_fear_greed_gauge=Mock(),
         fetch_fear_greed_index=Mock(return_value=13),
         timed_print=Mock(),
     )
+    namespace["_update_price_chart_palette"](namespace["active_dim_level"])
+    namespace["_update_network_stats_palette"](namespace["active_dim_level"])
     return namespace
 
 
@@ -502,6 +536,9 @@ class PriceHistoryTests(unittest.TestCase):
 class DisplayRotationTests(unittest.TestCase):
     def setUp(self):
         self.firmware = firmware_namespace()
+        self.firmware["HALVING_ENABLED"] = False
+        self.firmware["MEMPOOL_ENABLED"] = False
+        self.firmware["DIFFICULTY_ENABLED"] = False
         self.firmware["record_chart_price"](100, 0)
 
     def assert_mode(self, timestamp, expected):
@@ -666,6 +703,198 @@ class DisplayRotationTests(unittest.TestCase):
                 firmware["matrixportal"].scroll_text.assert_not_called()
         firmware["matrixportal"].scroll_text.assert_called_once_with(0.03)
         self.assertEqual(firmware["price_chart_close"][0], 52000)
+
+
+class NetworkStatsAndNightDimTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace()
+        self.firmware["record_chart_price"](54000, 0)
+        self.firmware["last_displayed_block_height"] = 978671
+        self.firmware["mempool_fees"] = (4, 8, 14)
+        self.firmware["difficulty_data"] = (64.3, 3.42, 720, 5.0)
+
+    def test_six_mode_rotation_repeats_every_180_seconds(self):
+        fw = self.firmware
+        # 55s dashboard + 40s chart + 20s F&G + 25s halving + 20s mempool + 20s diff = 180s
+        schedule = (
+            (0, "dashboard"), (54.9, "dashboard"),
+            (55, "24h chart"), (94.9, "24h chart"),
+            (95, "fear & greed"), (114.9, "fear & greed"),
+            (115, "halving"), (139.9, "halving"),
+            (140, "mempool"), (159.9, "mempool"),
+            (160, "difficulty"), (179.9, "difficulty"),
+            (180, "dashboard"), (235, "24h chart"),
+        )
+        for timestamp, expected in schedule:
+            fw["update_display_mode"](timestamp)
+            self.assertEqual(fw["display_mode"], expected, f"at t={timestamp}")
+            is_stats = expected in ("halving", "mempool", "difficulty")
+            self.assertEqual(fw["network_stats_visible"], is_stats)
+            self.assertEqual(fw["network_stats_grid"].hidden, not is_stats)
+            self.assertEqual(
+                fw["matrixportal"].display.root_group[0].hidden,
+                expected != "dashboard",
+            )
+
+    def test_missing_mempool_or_difficulty_skips_cleanly(self):
+        fw = self.firmware
+        fw["mempool_fees"] = None
+        fw["difficulty_data"] = None
+        # Only chart (40) + F&G (20) + halving (25) = 85 -> dashboard = 95
+        fw["update_display_mode"](94.9)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        fw["update_display_mode"](95)
+        self.assertEqual(fw["display_mode"], "24h chart")
+        fw["update_display_mode"](135)
+        self.assertEqual(fw["display_mode"], "fear & greed")
+        fw["update_display_mode"](155)
+        self.assertEqual(fw["display_mode"], "halving")
+        fw["update_display_mode"](180)
+        self.assertEqual(fw["display_mode"], "dashboard")
+
+    def test_halving_stats_and_render(self):
+        fw = self.firmware
+        epoch, blocks_left, progress, days_left, next_subsidy = fw["_halving_stats"](978671)
+        self.assertEqual(epoch, 4)
+        self.assertEqual(blocks_left, 71329)
+        self.assertAlmostEqual(progress, 138671 / 210000, places=5)
+        self.assertEqual(days_left, 495)
+        self.assertAlmostEqual(next_subsidy, 1.5625)
+
+        fw["render_network_stats"]("halving")
+        colors = set(fw["network_stats_bitmap"].pixels.values())
+        self.assertTrue({fw["STATS_ORANGE"], fw["STATS_WHITE"], fw["STATS_CYAN"], fw["STATS_AMBER"]}.issubset(colors))
+        clear_count = fw["network_stats_bitmap"].clear_count
+        # Unchanged block height skips redraw
+        fw["render_network_stats"]("halving")
+        self.assertEqual(fw["network_stats_bitmap"].clear_count, clear_count)
+
+    def test_mempool_fetch_parse_outage_and_render(self):
+        fw = self.firmware
+        resp_ok = Mock(status_code=200)
+        resp_ok.json.return_value = {"hourFee": 6, "halfHourFee": 14, "fastestFee": 42}
+        fw["matrixportal"].network.requests.get.return_value = resp_ok
+        fw["mempool_fees"] = None
+        fw["last_mempool_fetch"] = None
+        fw["update_mempool_fees"](10)
+        self.assertEqual(fw["mempool_fees"], (6, 14, 42))
+        resp_ok.close.assert_called_once_with()
+
+        # High fee (>=30) uses red accent for FAST tier
+        fw["render_network_stats"]("mempool")
+        self.assertIn(fw["STATS_RED"], fw["network_stats_bitmap"].pixels.values())
+
+        # Outage preserves cached fees
+        fw["matrixportal"].network.requests.get.side_effect = OSError("dns fail")
+        fw["update_mempool_fees"](200)
+        self.assertEqual(fw["mempool_fees"], (6, 14, 42))
+
+        # Calm fees (<30) use orange for FAST tier
+        fw["render_mempool_screen"]((2, 5, 11))
+        self.assertIn(fw["STATS_ORANGE"], fw["network_stats_bitmap"].pixels.values())
+        self.assertNotIn(fw["STATS_RED"], fw["network_stats_bitmap"].pixels.values())
+
+    def test_difficulty_fetch_parse_outage_and_render(self):
+        fw = self.firmware
+        resp_ok = Mock(status_code=200)
+        resp_ok.json.return_value = {
+            "progressPercent": 72.5,
+            "difficultyChange": -2.35,
+            "remainingBlocks": 554,
+            "remainingTime": 332400000,
+        }
+        fw["matrixportal"].network.requests.get.return_value = resp_ok
+        fw["difficulty_data"] = None
+        fw["last_difficulty_fetch"] = None
+        fw["update_difficulty_adjustment"](10)
+        self.assertEqual(fw["difficulty_data"][0], 72.5)
+        self.assertAlmostEqual(fw["difficulty_data"][1], -2.35)
+        self.assertEqual(fw["difficulty_data"][2], 554)
+        self.assertAlmostEqual(fw["difficulty_data"][3], 332400000 / 86400000, places=3)
+
+        # Negative adjustment uses red; positive uses green
+        fw["render_network_stats"]("difficulty")
+        self.assertIn(fw["STATS_RED"], fw["network_stats_bitmap"].pixels.values())
+        fw["render_difficulty_screen"]((95.0, 4.1, 100, 0.5))
+        self.assertIn(fw["STATS_GREEN"], fw["network_stats_bitmap"].pixels.values())
+
+        # Outage preserves cached difficulty_data
+        cached = fw["difficulty_data"]
+        fw["matrixportal"].network.requests.get.side_effect = OSError("timeout")
+        fw["update_difficulty_adjustment"](1000)
+        self.assertEqual(fw["difficulty_data"], cached)
+
+    def test_night_dimming_schedule_and_palette_updates(self):
+        fw = self.firmware
+        is_night = fw["_is_night_dim_hour"]
+        # Midnight-wrapping window 23..7
+        self.assertTrue(is_night(23, 23, 7))
+        self.assertTrue(is_night(0, 23, 7))
+        self.assertTrue(is_night(6, 23, 7))
+        self.assertFalse(is_night(7, 23, 7))
+        self.assertFalse(is_night(14, 23, 7))
+        # Daytime window 10..15 and empty window
+        self.assertTrue(is_night(12, 10, 15))
+        self.assertFalse(is_night(15, 10, 15))
+        self.assertFalse(is_night(12, 12, 12))
+
+        # Off by default
+        self.assertFalse(fw["NIGHT_DIM_ENABLED"])
+        self.assertEqual(fw["get_target_dim_level"](local_hour=2), fw["GLOBAL_DIM_LEVEL"])
+
+        # Enable night dimming and enter night hour (02:00)
+        fw["NIGHT_DIM_ENABLED"] = True
+        fw["get_local_time_struct"].return_value = SimpleNamespace(tm_hour=2, tm_min=0)
+        fw["update_night_dimming"](100)
+        self.assertEqual(fw["active_dim_level"], fw["NIGHT_DIM_LEVEL"])
+        self.assertEqual(fw["matrixportal"].set_text_color.call_count, 6)
+        self.assertEqual(
+            fw["price_chart_palette"][4],
+            fw["dim_color"](0xFFFFFF, fw["NIGHT_DIM_LEVEL"]),
+        )
+        self.assertEqual(
+            fw["network_stats_palette"][fw["STATS_WHITE"]],
+            fw["dim_color"](0xFFFFFF, fw["NIGHT_DIM_LEVEL"]),
+        )
+        self.assertEqual(
+            fw["fear_greed_palette"][fw["GAUGE_WHITE_INDEX"]],
+            fw["dim_color"](0xFFFFFF, fw["NIGHT_DIM_LEVEL"]),
+        )
+
+        # Throttled until NIGHT_DIM_CHECK_INTERVAL unless force=True
+        fw["get_local_time_struct"].return_value = SimpleNamespace(tm_hour=9, tm_min=0)
+        fw["update_night_dimming"](110)
+        self.assertEqual(fw["active_dim_level"], fw["NIGHT_DIM_LEVEL"])
+        fw["update_night_dimming"](110, force=True)
+        self.assertEqual(fw["active_dim_level"], fw["GLOBAL_DIM_LEVEL"])
+
+    def test_cloud_settings_accepts_night_dim_options(self):
+        function = next(
+            node for node in TREE.body
+            if isinstance(node, ast.FunctionDef) and node.name == "fetch_cloud_settings"
+        )
+        compiled = compile(ast.Module(body=[function], type_ignores=[]), str(CODE_PATH), "exec")
+        namespace = firmware_namespace()
+        for statement in function.body:
+            if isinstance(statement, ast.Global):
+                for name in statement.names:
+                    namespace.setdefault(name, 1)
+        namespace["api_chart_history_url"] = ""
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            "conf_display_night_dim_enabled": True,
+            "conf_display_night_dim_start_hour": 22,
+            "conf_display_night_dim_end_hour": 6,
+            "conf_display_night_dim_level": 3,
+        }
+        namespace["settings_url"] = "https://example.test/settings"
+        namespace["matrixportal"].network = SimpleNamespace(fetch=Mock(return_value=response))
+        exec(compiled, namespace)
+        namespace["fetch_cloud_settings"]()
+        self.assertTrue(namespace["NIGHT_DIM_ENABLED"])
+        self.assertEqual(namespace["NIGHT_DIM_START_HOUR"], 22)
+        self.assertEqual(namespace["NIGHT_DIM_END_HOUR"], 6)
+        self.assertEqual(namespace["NIGHT_DIM_LEVEL"], 3)
 
 
 if __name__ == "__main__":
