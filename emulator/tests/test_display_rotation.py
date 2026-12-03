@@ -896,6 +896,26 @@ class NetworkStatsAndNightDimTests(unittest.TestCase):
         self.assertEqual(namespace["NIGHT_DIM_END_HOUR"], 6)
         self.assertEqual(namespace["NIGHT_DIM_LEVEL"], 3)
 
+    def test_progress_bar_ticks_default_off_and_opt_in(self):
+        fw = self.firmware
+        self.assertFalse(fw["STATS_PROGRESS_BAR_TICKS"])
+        bmp = fw["network_stats_bitmap"]
+        fw["render_difficulty_screen"]((20.0, 2.5, 1600, 11.0))
+        # Unfilled interior of bar (x=2..61, y=18..23 -> interior y=19..22, x>=15) has no dim ticks
+        interior_ticks = [
+            (x, y) for (x, y), c in bmp.pixels.items()
+            if 15 <= x <= 60 and 19 <= y <= 22 and c == fw["STATS_DIM"]
+        ]
+        self.assertEqual(interior_ticks, [])
+
+        fw["STATS_PROGRESS_BAR_TICKS"] = True
+        fw["render_difficulty_screen"]((20.0, 2.5, 1600, 11.0))
+        interior_ticks = [
+            (x, y) for (x, y), c in bmp.pixels.items()
+            if 15 <= x <= 60 and 19 <= y <= 22 and c == fw["STATS_DIM"]
+        ]
+        self.assertGreater(len(interior_ticks), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

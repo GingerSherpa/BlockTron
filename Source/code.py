@@ -101,6 +101,8 @@ DIFFICULTY_SHOW_FOR = 20        # Seconds the difficulty gauge stays on screen
 DIFFICULTY_REFRESH_INTERVAL = 900  # Seconds between mempool.space difficulty fetches
 DIFFICULTY_API_URL = "https://mempool.space/api/v1/difficulty-adjustment"
 
+STATS_PROGRESS_BAR_TICKS = False  # Set True to show 25%/50%/75% tick marks inside progress bars
+
 STATS_COLORS = (
     0xFFFFFF,  # 1: white
     0xFF7A00,  # 2: Bitcoin orange
@@ -1498,8 +1500,10 @@ def _draw_bitmap_text(bitmap, font, text, x, top, color_index, tight=False):
 
 
 def _draw_progress_bar(
-    bitmap, x, y, width, height, progress, fill_color, track_color, show_ticks=True
+    bitmap, x, y, width, height, progress, fill_color, track_color, show_ticks=None
 ):
+    if show_ticks is None:
+        show_ticks = STATS_PROGRESS_BAR_TICKS
     clamped = max(0.0, min(float(progress), 1.0))
     for col in range(x, x + width):
         bitmap[col, y] = track_color
