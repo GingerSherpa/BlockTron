@@ -606,8 +606,11 @@ def _update_network_stats_palette(level):
         return
     network_stats_palette[0] = 0x000000
     for idx, color in enumerate(STATS_COLORS, start=1):
-        palette_level = max(1, round(level * 0.45)) if idx == STATS_DIM else level
-        network_stats_palette[idx] = dim_color(color, palette_level)
+        dimmed = dim_color(color, level)
+        if idx == STATS_DIM and (dimmed & 0xF0F0F0) == 0:
+            # Keep >= 0x10 per channel so borders and labels stay lit on bit_depth=4 matrices
+            dimmed = 0x181818
+        network_stats_palette[idx] = dimmed
 
 
 def setup_network_stats_display():

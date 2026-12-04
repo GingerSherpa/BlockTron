@@ -916,6 +916,19 @@ class NetworkStatsAndNightDimTests(unittest.TestCase):
         ]
         self.assertGreater(len(interior_ticks), 0)
 
+    def test_stats_dim_stays_visible_on_4bit_matrix_in_night_mode(self):
+        fw = self.firmware
+        for level in (1, fw["NIGHT_DIM_LEVEL"], 5, 10):
+            fw["apply_dim_level"](level)
+            dim_rgb = fw["network_stats_palette"][fw["STATS_DIM"]]
+            white_rgb = fw["network_stats_palette"][fw["STATS_WHITE"]]
+            # bit_depth=4 truncates each 8-bit channel via >> 4; every channel
+            # of neutral gray STATS_DIM must remain >= 0x10 to stay lit.
+            for shift in (16, 8, 0):
+                self.assertGreaterEqual((dim_rgb >> shift) & 0xFF, 0x10)
+            if level > 1:
+                self.assertLess(dim_rgb, white_rgb)
+
 
 if __name__ == "__main__":
     unittest.main()
