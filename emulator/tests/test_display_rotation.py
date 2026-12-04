@@ -18,7 +18,8 @@ FUNCTIONS = {
     "_halving_stats", "render_halving_screen",
     "fetch_mempool_fees", "update_mempool_fees", "render_mempool_screen",
     "fetch_difficulty_adjustment", "update_difficulty_adjustment",
-    "render_difficulty_screen", "render_network_stats",
+    "render_difficulty_screen", "get_today_btc_history_event",
+    "_draw_pixel_icon", "render_btc_history_screen", "render_network_stats",
     "_chart_index", "_append_chart_bucket", "_reset_chart_history",
     "record_chart_price", "_chart_x", "_chart_y", "_draw_chart_line",
     "_chart_candle", "_chart_close", "render_price_chart", "update_display_mode",
@@ -92,7 +93,8 @@ def firmware_namespace():
             if (
                 name.startswith((
                     "PRICE_CHART_", "FEAR_GREED_", "conf_display_chart_",
-                    "NIGHT_DIM_", "HALVING_", "MEMPOOL_", "DIFFICULTY_", "STATS_",
+                    "NIGHT_DIM_", "HALVING_", "MEMPOOL_", "DIFFICULTY_",
+                    "STATS_", "BTC_HISTORY_",
                 ))
                 or name in STATE_NAMES
                 or name.startswith("price_chart_")
@@ -117,7 +119,9 @@ def firmware_namespace():
         fear_greed_grid=gauge_grid,
         network_stats_grid=stats_grid,
         fear_greed_value=13,
-        get_local_time_struct=Mock(return_value=SimpleNamespace(tm_hour=14, tm_min=0)),
+        get_local_time_struct=Mock(
+            return_value=SimpleNamespace(tm_year=2026, tm_mon=6, tm_mday=15, tm_hour=14, tm_min=0)
+        ),
         matrixportal=SimpleNamespace(
             display=SimpleNamespace(root_group=[dashboard, chart_grid, gauge_grid, stats_grid]),
             set_text=Mock(),
@@ -928,6 +932,133 @@ class NetworkStatsAndNightDimTests(unittest.TestCase):
                 self.assertGreaterEqual((dim_rgb >> shift) & 0xFF, 0x10)
             if level > 1:
                 self.assertLess(dim_rgb, white_rgb)
+
+
+class BitcoinHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace()
+        self.firmware["record_chart_price"](65000, 0)
+        self.firmware["last_displayed_block_height"] = 940000
+        self.firmware["mempool_fees"] = (4, 8, 15)
+        self.firmware["difficulty_data"] = (65.0, 2.1, 700, 4.8)
+
+    def test_ordinary_day_skips_bitcoin_history_completely(self):
+        fw = self.firmware
+        fw["get_local_time_struct"].return_value = SimpleNamespace(
+            tm_year=2026, tm_mon=6, tm_mday=15, tm_hour=12, tm_min=0
+        )
+        self.assertIsNone(fw["get_today_btc_history_event"]())
+        # Standard 6-mode cycle (55s dashboard + 125s features = 180s)
+        for ts, expected in (
+            (0, "dashboard"),
+            (54.9, "dashboard"),
+            (55, "24h chart"),
+            (95, "fear & greed"),
+            (115, "halving"),
+            (140, "mempool"),
+            (160, "difficulty"),
+            (180, "dashboard"),
+        ):
+            fw["update_display_mode"](ts)
+            self.assertEqual(fw["display_mode"], expected)
+
+    def test_pizza_day_announces_once_per_cycle_for_15_seconds(self):
+        fw = self.firmware
+        fw["get_local_time_struct"].return_value = SimpleNamespace(
+            tm_year=2026, tm_mon=5, tm_mday=22, tm_hour=12, tm_min=0
+        )
+        event = fw["get_today_btc_history_event"]()
+        self.assertIsNotNone(event)
+        self.assertEqual(event[0], "MAY 22")
+        self.assertEqual(event[1], "2010")
+        self.assertEqual(event[3], "PIZZA DAY")
+        self.assertEqual(event[5], "pizza")
+
+        # 40s dashboard + 40s chart + 20s F&G + 25s halving + 20s mempool + 20s diff + 15s history = 180s
+        for ts, expected in (
+            (0, "dashboard"),
+            (39.9, "dashboard"),
+            (40, "24h chart"),
+            (80, "fear & greed"),
+            (100, "halving"),
+            (125, "mempool"),
+            (145, "difficulty"),
+            (165, "btc history"),
+            (179.9, "btc history"),
+            (180, "dashboard"),
+        ):
+            fw["update_display_mode"](ts)
+            self.assertEqual(fw["display_mode"], expected)
+
+        # Verify pizza sprite rendered with crust, cheese, pepperoni, and basil colors
+        fw["render_network_stats"]("btc history")
+        icon_colors = {
+            c for (x, y), c in fw["network_stats_bitmap"].pixels.items()
+            if 2 <= x < 16 and 11 <= y < 26
+        }
+        self.assertTrue(
+            {fw["STATS_ORANGE"], fw["STATS_AMBER"], fw["STATS_RED"], fw["STATS_GREEN"]}.issubset(
+                icon_colors
+            )
+        )
+
+    def test_unsynced_rtc_and_disabled_flag_skip_history(self):
+        fw = self.firmware
+        # Pre-NTP CircuitPython RTC year 2000 must not falsely trigger an event
+        fw["get_local_time_struct"].return_value = SimpleNamespace(
+            tm_year=2000, tm_mon=5, tm_mday=22, tm_hour=0, tm_min=0
+        )
+        self.assertIsNone(fw["get_today_btc_history_event"]())
+
+        # Preview date works regardless of system clock unless disabled
+        fw["BTC_HISTORY_PREVIEW_DATE"] = (5, 22)
+        self.assertIsNotNone(fw["get_today_btc_history_event"]())
+        fw["BTC_HISTORY_ENABLED"] = False
+        self.assertIsNone(fw["get_today_btc_history_event"]())
+
+    def test_all_curated_events_and_icons_fit_within_64x32(self):
+        fw = self.firmware
+        icons = fw["BTC_HISTORY_ICONS"]
+        for name, rows in icons.items():
+            self.assertEqual(len(rows), 15, f"icon {name} height")
+            for row in rows:
+                self.assertEqual(len(row), 14, f"icon {name} row width")
+        for (month, day), event in fw["BTC_HISTORY_EVENTS"].items():
+            self.assertTrue(1 <= month <= 12)
+            self.assertTrue(1 <= day <= 31)
+            date_label, year_str, l1, l2, detail, icon_name = event
+            self.assertIn(icon_name, icons)
+            # Check text fits without overflowing the 64px display
+            date_w, _ = fw["_measure_bitmap_text"](fw["chart_loading_font"], date_label, tight=True)
+            year_w, _ = fw["_measure_bitmap_text"](fw["chart_loading_font"], year_str, tight=True)
+            self.assertLessEqual(date_w + year_w + 4, 60, f"header overflow for {event}")
+            l2_w, _ = fw["_measure_bitmap_text"](fw["chart_loading_font"], l2, tight=True)
+            self.assertLessEqual(l2_w, 43, f"line2 overflow for {event}")
+            detail_w, _ = fw["_measure_bitmap_text"](fw["chart_loading_font"], detail, tight=True)
+            self.assertLessEqual(detail_w, 43, f"detail overflow for {event}")
+            # Render every single event cleanly into the 64x32 bitmap
+            fw["render_btc_history_screen"](event)
+            self.assertGreater(len(fw["network_stats_bitmap"].pixels), 50)
+
+    def test_cloud_settings_accepts_btc_history_toggle(self):
+        function = next(
+            node for node in TREE.body
+            if isinstance(node, ast.FunctionDef) and node.name == "fetch_cloud_settings"
+        )
+        compiled = compile(ast.Module(body=[function], type_ignores=[]), str(CODE_PATH), "exec")
+        namespace = firmware_namespace()
+        for statement in function.body:
+            if isinstance(statement, ast.Global):
+                for name in statement.names:
+                    namespace.setdefault(name, 1)
+        namespace["api_chart_history_url"] = ""
+        response = Mock(status_code=200)
+        response.json.return_value = {"conf_display_btc_history_enabled": False}
+        namespace["settings_url"] = "https://example.test/settings"
+        namespace["matrixportal"].network = SimpleNamespace(fetch=Mock(return_value=response))
+        exec(compiled, namespace)
+        namespace["fetch_cloud_settings"]()
+        self.assertFalse(namespace["BTC_HISTORY_ENABLED"])
 
 
 if __name__ == "__main__":

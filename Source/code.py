@@ -120,6 +120,305 @@ STATS_AMBER = 5
 STATS_CYAN = 6
 STATS_DIM = 7
 
+# ------------------------- Bitcoin History ("On This Day") --------------------
+# On matching historic Bitcoin dates, announces the milestone once per cycle for
+# BTC_HISTORY_SHOW_FOR seconds with a custom pixel-art icon, date, and title.
+# On all other days this screen is skipped automatically.
+BTC_HISTORY_ENABLED = True
+BTC_HISTORY_SHOW_FOR = 15         # Seconds the milestone stays on screen per cycle
+BTC_HISTORY_PREVIEW_DATE = None   # Optional (month, day) override, e.g. (5, 22)
+
+BTC_HISTORY_ICON_COLORS = {
+    "W": STATS_WHITE,
+    "O": STATS_ORANGE,
+    "G": STATS_GREEN,
+    "R": STATS_RED,
+    "Y": STATS_AMBER,
+    "C": STATS_CYAN,
+    "D": STATS_DIM,
+}
+
+# 14x15 multi-color pixel-art icons rendered into the shared 64x32 stats bitmap.
+BTC_HISTORY_ICONS = {
+    "pizza": (
+        "....OOOOOO....",
+        "..OOOOOOOOOO..",
+        ".OOYYYYYYYYOO.",
+        ".OYRRYYYYYYYO.",
+        "..YRRYYYYGYY..",
+        "..YYYYYYRRYY..",
+        "...YYYYYRRY...",
+        "...YYYYYYYY...",
+        "....YYRRYY....",
+        "....YYRRYY....",
+        ".....YYYY.....",
+        ".....YYYY.....",
+        "......YY......",
+        "......YY......",
+        ".......Y......",
+    ),
+    "block": (
+        "......YY......",
+        "....YYYYYY....",
+        "..YYYYWWYYYY..",
+        ".YYYYYYYYYYYY.",
+        ".OOYYYYYYYYCC.",
+        ".OOOOYYYYCCCC.",
+        ".OOOOOOCCCCCC.",
+        ".OOOOOOCCCCCC.",
+        ".OOOOOOCCCCCC.",
+        ".OOOOOOCCCCCC.",
+        ".OOOOOOCCCCCC.",
+        "..OOOOOCCCCC..",
+        "....OOOCCC....",
+        "......OC......",
+        "..............",
+    ),
+    "paper": (
+        ".WWWWWWWWW....",
+        ".WWWWWWWWWW...",
+        ".WOOOOOOWWDW..",
+        ".WWWWWWWWDDDW.",
+        ".WDDDDDDWWWWW.",
+        ".WWWWWWWWWWWW.",
+        ".WDDDDDDDDDDW.",
+        ".WWWWWWWWWWWW.",
+        ".WDDDDDDDDDDW.",
+        ".WWWWWWWWWWWW.",
+        ".WDDDDDWWDDWW.",
+        ".WWWWWWWWWWWW.",
+        ".WDDDDDDDDDDW.",
+        ".WWWWWWWWWWWW.",
+        "..............",
+    ),
+    "coin": (
+        "....OOOOOO....",
+        "..OOYYYYYYOO..",
+        ".OYYYWYYWYYYO.",
+        ".OYWWWWWWWYYO.",
+        "OYYYWYYYYWWYYO",
+        "OYYYWYYYYWWYYO",
+        "OYYYWWWWWWYYYO",
+        "OYYYWYYYYWWYYO",
+        "OYYYWYYYYWWYYO",
+        ".OYWWWWWWWYYO.",
+        ".OYYYWYYWYYYO.",
+        "..OOYYYYYYOO..",
+        "....OOOOOO....",
+        "..............",
+        "..............",
+    ),
+    "bolt": (
+        ".........Y....",
+        "........YY....",
+        ".......YYY....",
+        "......YYY.....",
+        ".....YWYY.....",
+        "....YWYY......",
+        "...YYYYYYYYY..",
+        "..YYYYYYYYY...",
+        "......YYYY....",
+        ".....YYYY.....",
+        ".....YYY......",
+        "....YYY.......",
+        "....YY........",
+        "....Y.........",
+        "..............",
+    ),
+    "halving": (
+        ".WWWWWWWWWWWW.",
+        ".WOOOOOOOOOOW.",
+        "..WYYYYYYYYW..",
+        "...WYYYYYYW...",
+        "....WYYYYW....",
+        ".....WYYW.....",
+        "......WW......",
+        ".....WYYW.....",
+        "....W.YY.W....",
+        "...W..YY..W...",
+        "..W..YYYY..W..",
+        ".W.YYYYYYYY.W.",
+        ".WOOOOOOOOOOW.",
+        ".WWWWWWWWWWWW.",
+        "..............",
+    ),
+    "chart": (
+        "..........GGGG",
+        "...........GGG",
+        "..........GGGG",
+        ".........GG..G",
+        "D.......GG....",
+        "D......GG.....",
+        "D..GG.GG......",
+        "D.GGGGGG......",
+        "DGG..GG.......",
+        "DG............",
+        "D.............",
+        "D.............",
+        "DDDDDDDDDDDDDD",
+        "..............",
+        "..............",
+    ),
+    "rocket": (
+        "......RR......",
+        ".....RRRR.....",
+        "....RRRRRR....",
+        "....WWWWWW....",
+        "...WWWCCWWW...",
+        "...WWWCCWWW...",
+        "...WWWWWWWW...",
+        "..RWWWWWWWWR..",
+        ".RRWWWWWWWWRR.",
+        ".RRWWWWWWWWRR.",
+        ".R..DDDDDD..R.",
+        "....OYYYYO....",
+        ".....OYYO.....",
+        "......OO......",
+        "......YY......",
+    ),
+    "sneaker": (
+        "..............",
+        "..............",
+        "..............",
+        "..............",
+        ".OO....O......",
+        ".OO...OOW.....",
+        ".OOOOOOOO.....",
+        ".OOWWOOOOW....",
+        ".OOOOOOOOOOO..",
+        ".OOOOOOOOOOOOO",
+        ".WWWWWWWWWWWWW",
+        "..WWWWWWWWWWW.",
+        "..............",
+        "..............",
+        "..............",
+    ),
+    "diamond_hands": (
+        ".W............",
+        "WWW.CCCCCC....",
+        ".W.CCWWCCCC...",
+        "..CCWWWWCCWC..",
+        "...CCWCCCCC...",
+        "....CCWCCC..W.",
+        ".....CCCC.....",
+        ".Y.Y..CC..Y.Y.",
+        ".YOY......YOY.",
+        "YYOY.Y..Y.YOYY",
+        ".OYOYY..YYOYO.",
+        "..OYYY..YYYO..",
+        "..OYYO..OYYO..",
+        "..OOO....OOO..",
+        "..DDD....DDD..",
+    ),
+    "sprout": (
+        ".GGGG.........",
+        "GGGGGG...GGG..",
+        ".GGGGGG.GGGG..",
+        "....GGGGGG....",
+        "......GG......",
+        ".DDDDDOODDDDD.",
+        ".....OOOO.....",
+        "....OOOOOO....",
+        "...O.OOOO.....",
+        "..O..OOOOO....",
+        ".....OOOO.O...",
+        ".....OOO...O..",
+        "....O.OO......",
+        "......OO......",
+        "......O.......",
+    ),
+    "cake": (
+        "......Y.......",
+        ".....YYY......",
+        ".....OYO......",
+        "......C.......",
+        "....WWWWW.....",
+        "..WWWWWWWWW...",
+        ".WWRWWWWWCWW..",
+        ".WWWWWWWRWWW..",
+        "..OOOOOOOOO...",
+        "..OYOYOYOYO...",
+        "...OYOYOYO....",
+        "...OYOYOYO....",
+        "....OOOOO.....",
+        "..............",
+        "..............",
+    ),
+    "shield": (
+        "..............",
+        "....WWWWWW....",
+        "..WWCCCCCCWW..",
+        ".WWCCCCCCCCWW.",
+        ".WCCCCCCCCCCW.",
+        ".WCCCCCCCYCCW.",
+        ".WCCCCCCYYCCW.",
+        ".WCCYCCYYCCCW.",
+        ".WCCYYYYCCCCW.",
+        "..WCCYYCCCCW..",
+        "..WCCCCCCCCW..",
+        "...WCCCCCCW...",
+        "....WWCCWW....",
+        ".....WWWW.....",
+        "......WW......",
+    ),
+    "faucet": (
+        "..............",
+        "..WWWWWW......",
+        "....DD........",
+        "...WWWW.......",
+        "WWWWWWWWWW....",
+        "WWWWWWWWWWW...",
+        "DDDDDDDDWWW...",
+        "........DWW...",
+        "..............",
+        ".........O....",
+        "........OYO...",
+        ".......OWYYO..",
+        ".......OYYYO..",
+        "........OOO...",
+        "..............",
+    ),
+    "dollar": (
+        "......GG......",
+        "......GG......",
+        "...GGGGGGGG...",
+        "..GWWGGGGGGG..",
+        "..GW..GG..GG..",
+        "..GG..GG......",
+        "...GGGGGGG....",
+        "....GGGGGGG...",
+        "......GG..GG..",
+        "..GG..GG..GG..",
+        "..GGGGGGGGGG..",
+        "...GGGGGGGG...",
+        "......GG......",
+        "......GG......",
+        "..............",
+    ),
+}
+
+# (month, day) -> (date_label, year_str, title_line1, title_line2, detail, icon)
+BTC_HISTORY_EVENTS = {
+    (1, 3):   ("JAN 3",  "2009", "GENESIS",   "BLOCK 0",     "50 BTC",      "block"),
+    (1, 10):  ("JAN 10", "2009", "RUNNING",   "BITCOIN",     "HAL FINNEY",  "sneaker"),
+    (1, 11):  ("JAN 11", "2024", "SPOT ETF",  "NOW TRADING", "11 US ETFS",  "chart"),
+    (1, 12):  ("JAN 12", "2009", "FIRST TX",  "10 BTC",      "SAT TO HAL",  "coin"),
+    (2, 9):   ("FEB 9",  "2011", "BITCOIN",   "HITS $1",     "USD PARITY",  "dollar"),
+    (3, 15):  ("MAR 15", "2018", "LIGHTNING", "MAINNET",     "LND BETA",    "bolt"),
+    (4, 5):   ("APR 5",  "1975", "SATOSHI",   "NAKAMOTO",    "BIRTHDAY",    "cake"),
+    (4, 20):  ("APR 20", "2024", "HALVING 4", "3.125 BTC",   "BLK 840K",    "halving"),
+    (5, 11):  ("MAY 11", "2020", "HALVING 3", "6.25 BTC",    "BLK 630K",    "halving"),
+    (5, 22):  ("MAY 22", "2010", "BITCOIN",   "PIZZA DAY",   "10,000 BTC",  "pizza"),
+    (6, 11):  ("JUN 11", "2010", "BITCOIN",   "FAUCET",      "5 BTC FREE",  "faucet"),
+    (7, 9):   ("JUL 9",  "2016", "HALVING 2", "12.5 BTC",    "BLK 420K",    "halving"),
+    (8, 1):   ("AUG 1",  "2017", "UASF DAY",  "SEGWIT",      "BIP 148",     "shield"),
+    (10, 31): ("OCT 31", "2008", "BITCOIN",   "WHITEPAPER",  "SATOSHI",     "paper"),
+    (11, 14): ("NOV 14", "2021", "TAPROOT",   "UPGRADE",     "BLK 709632",  "sprout"),
+    (11, 28): ("NOV 28", "2012", "HALVING 1", "25 BTC",      "BLK 210K",    "halving"),
+    (12, 4):  ("DEC 4",  "2024", "BITCOIN",   "HITS $100K",  "MILESTONE",   "rocket"),
+    (12, 18): ("DEC 18", "2013", "HODL DAY",  "I AM HODLING", "BITCOINTALK", "diamond_hands"),
+}
+
 # ------------------------- Fear & Greed Gauge ---------------------------------
 # Set FEAR_GREED_ENABLED = True to rotate a Fear & Greed index gauge
 # (alternative.me) onto the display alongside the dashboard.
@@ -323,6 +622,7 @@ def fetch_cloud_settings():
     global NIGHT_DIM_START_HOUR
     global NIGHT_DIM_END_HOUR
     global NIGHT_DIM_LEVEL
+    global BTC_HISTORY_ENABLED
 
     try:
         timed_print(f"Fetching settings from {settings_url}...")
@@ -426,6 +726,11 @@ def fetch_cloud_settings():
                 and 1 <= night_dim_level <= 10
             ):
                 NIGHT_DIM_LEVEL = night_dim_level
+            btc_history_enabled = settings_json.get(
+                "conf_display_btc_history_enabled", BTC_HISTORY_ENABLED
+            )
+            if isinstance(btc_history_enabled, bool):
+                BTC_HISTORY_ENABLED = btc_history_enabled
 
             timed_print("Cloud settings have been updated.")
         else:
@@ -1854,6 +2159,86 @@ def render_difficulty_screen(diff_data):
     )
 
 
+def get_today_btc_history_event(local_time=None):
+    """Return today's historic Bitcoin milestone tuple, or None on ordinary days."""
+    if not BTC_HISTORY_ENABLED:
+        return None
+    if BTC_HISTORY_PREVIEW_DATE is not None:
+        return BTC_HISTORY_EVENTS.get(tuple(BTC_HISTORY_PREVIEW_DATE))
+    if local_time is None:
+        try:
+            local_time = get_local_time_struct()
+        except Exception:
+            return None
+    if local_time is None:
+        return None
+    year = getattr(local_time, "tm_year", None)
+    if year is not None and year < 2020:
+        return None
+    return BTC_HISTORY_EVENTS.get((local_time.tm_mon, local_time.tm_mday))
+
+
+def _draw_pixel_icon(bitmap, icon_name, origin_x, origin_y):
+    rows = BTC_HISTORY_ICONS.get(icon_name)
+    if not rows:
+        return
+    for row_idx, row_pixels in enumerate(rows):
+        py = origin_y + row_idx
+        if not (0 <= py < 32):
+            continue
+        for col_idx, pixel_ch in enumerate(row_pixels):
+            color_idx = BTC_HISTORY_ICON_COLORS.get(pixel_ch, 0)
+            if color_idx:
+                px = origin_x + col_idx
+                if 0 <= px < 64:
+                    bitmap[px, py] = color_idx
+
+
+def render_btc_history_screen(event):
+    """Render a historic Bitcoin milestone with pixel-art icon, date, and title."""
+    if network_stats_bitmap is None or event is None:
+        return
+    date_label, year_str, title_line1, title_line2, detail, icon_name = event
+    network_stats_bitmap.fill(0)
+
+    # Top bar: month/day on left, historic year on right, subtle divider below
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, date_label, 2, 1, STATS_ORANGE, tight=True
+    )
+    year_w, _ = _measure_bitmap_text(chart_loading_font, year_str, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        year_str,
+        62 - year_w,
+        1,
+        STATS_CYAN,
+        tight=True,
+    )
+    for col in range(2, 62):
+        network_stats_bitmap[col, 7] = STATS_DIM
+
+    # Left: 14x15 multi-color pixel-art icon (e.g. pizza slice on May 22)
+    _draw_pixel_icon(network_stats_bitmap, icon_name, 2, 11)
+
+    # Right: headline (5x8 when it fits, else 4x6), subtitle, and milestone detail
+    text_x = 20
+    max_width = 63 - text_x
+    l1_w, _ = _measure_bitmap_text(chart_header_font, title_line1, tight=True)
+    l1_font = chart_header_font if l1_w <= max_width else chart_loading_font
+    _draw_bitmap_text(
+        network_stats_bitmap, l1_font, title_line1, text_x, 10, STATS_WHITE, tight=True
+    )
+    l2_y = 18 if l1_font is chart_header_font else 17
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, title_line2, text_x, l2_y, STATS_AMBER, tight=True
+    )
+    if detail:
+        _draw_bitmap_text(
+            network_stats_bitmap, chart_loading_font, detail, text_x, 25, STATS_CYAN, tight=True
+        )
+
+
 def render_network_stats(mode):
     """Render the active network-stats screen into the shared bitmap when changed."""
     global network_stats_render_key
@@ -1863,6 +2248,9 @@ def render_network_stats(mode):
         render_key = ("mempool", mempool_fees)
     elif mode == "difficulty":
         render_key = ("difficulty", difficulty_data)
+    elif mode == "btc history":
+        history_event = get_today_btc_history_event()
+        render_key = ("btc history", history_event)
     else:
         return
     if render_key == network_stats_render_key:
@@ -1873,6 +2261,8 @@ def render_network_stats(mode):
         render_mempool_screen(mempool_fees)
     elif mode == "difficulty":
         render_difficulty_screen(difficulty_data)
+    elif mode == "btc history":
+        render_btc_history_screen(history_event)
     network_stats_render_key = render_key
 
 
@@ -1892,6 +2282,7 @@ def update_display_mode(current_time):
     )
     mempool_ready = MEMPOOL_ENABLED and mempool_fees is not None
     difficulty_ready = DIFFICULTY_ENABLED and difficulty_data is not None
+    history_ready = get_today_btc_history_event() is not None
 
     feature_schedule = (
         ("24h chart", chart_ready, max(int(conf_display_chart_duration), 1)),
@@ -1899,6 +2290,7 @@ def update_display_mode(current_time):
         ("halving", halving_ready, max(int(HALVING_SHOW_FOR), 1)),
         ("mempool", mempool_ready, max(int(MEMPOOL_SHOW_FOR), 1)),
         ("difficulty", difficulty_ready, max(int(DIFFICULTY_SHOW_FOR), 1)),
+        ("btc history", history_ready, max(int(BTC_HISTORY_SHOW_FOR), 1)),
     )
     total_feature_duration = sum(
         duration for _, ready, duration in feature_schedule if ready
@@ -1939,7 +2331,12 @@ def update_display_mode(current_time):
         display_mode_started = current_time
         fear_greed_visible = display_mode == "fear & greed"
         chart_visible = display_mode == "24h chart"
-        network_stats_visible = display_mode in ("halving", "mempool", "difficulty")
+        network_stats_visible = display_mode in (
+            "halving",
+            "mempool",
+            "difficulty",
+            "btc history",
+        )
         if fear_greed_visible:
             render_fear_greed_gauge()
         elif chart_visible:
