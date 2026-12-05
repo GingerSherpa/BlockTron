@@ -1643,8 +1643,8 @@ def _fetch_fear_greed_from_cmc():
         timed_print("Fear & Greed (CMC) skipped: clock not synced")
         return None
     url = (
-        f"{FEAR_GREED_CMC_API_URL}"
-        f"?start={now - FEAR_GREED_CMC_WINDOW_SECONDS}&end={now}"
+        FEAR_GREED_CMC_API_URL
+        + f"?start={now - FEAR_GREED_CMC_WINDOW_SECONDS}&end={now}"
     )
     response = None
     try:
