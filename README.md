@@ -123,6 +123,13 @@ scheduler (each has a dedicated `*_ENABLED` toggle and `*_SHOW_FOR` duration in
 - **Lightning Network Stats** (`LIGHTNING_ENABLED = True`): polls
   `mempool.space/api/v1/lightning/statistics/latest` every hour to display
   public BTC capacity, node count, and channel count.
+- **ALL TIME HIGH Celebration** (`ATH_ENABLED = True`): tracks Bitcoin's USD
+  all-time high via CoinGecko (with CoinPaprika fallback and a hardcoded floor
+  of `$126,080`). When live spot price breaks the tracked ATH, it immediately
+  interrupts the display (with anti-spam hysteresis) and keeps an `"ALL TIME
+  HIGH"` celebration card in rotation for 24 hours showing the bold comma-less
+  price (auto-scaling cleanly from 6-figure to 7-figure and compact `M` values).
+  Set `ATH_PREVIEW_PRICE` to preview the screen on demand.
 
 Run the firmware rotation and renderer tests with
 `python3 -m unittest discover -s emulator/tests -v`.

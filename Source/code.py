@@ -116,6 +116,19 @@ LIGHTNING_SHOW_FOR = 12         # Seconds the Lightning stats screen stays on sc
 LIGHTNING_REFRESH_INTERVAL = 3600  # Seconds between mempool.space Lightning fetches
 LIGHTNING_API_URL = "https://mempool.space/api/v1/lightning/statistics/latest"
 
+ATH_ENABLED = True
+ATH_SHOW_FOR = 15               # Seconds the ALL TIME HIGH banner stays on screen
+ATH_REFRESH_INTERVAL = 21600    # Refresh baseline ATH every 6 hours
+ATH_FLOOR_USD = 126080          # Known historical USD ATH floor (prevents false triggers)
+ATH_CELEBRATE_DURATION = 86400  # Keep ATH slot in rotation for 24h after a new record
+ATH_RETRIGGER_COOLDOWN = 900    # Min seconds between immediate breakout interrupts
+ATH_RETRIGGER_MIN_STEP_PCT = 0.5  # Or re-interrupt early if price jumps >= +0.5%
+ATH_PREVIEW_PRICE = None        # Optional USD integer override to preview, e.g. 127450
+ATH_COINGECKO_API_URL = (
+    "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=bitcoin"
+)
+ATH_COINPAPRIKA_API_URL = "https://api.coinpaprika.com/v1/tickers/btc-bitcoin"
+
 STATS_PROGRESS_BAR_TICKS = False  # Set True to show 25%/50%/75% tick marks inside progress bars
 
 STATS_COLORS = (
@@ -506,6 +519,13 @@ hashrate_data = None
 last_hashrate_fetch = None
 lightning_data = None
 last_lightning_fetch = None
+btc_ath_usd = ATH_FLOOR_USD
+last_ath_fetch = None
+ath_celebration_price = None
+ath_celebration_started = None
+ath_last_interrupt_price = None
+ath_last_interrupt_time = None
+ath_pending_interrupt = False
 network_stats_visible = False
 network_stats_render_key = None
 network_stats_bitmap = None
@@ -983,6 +1003,7 @@ if (
     or BLOCK_1M_ENABLED
     or HASHRATE_ENABLED
     or LIGHTNING_ENABLED
+    or ATH_ENABLED
 ):
     setup_network_stats_display()
 
@@ -2781,6 +2802,197 @@ def render_lightning_screen(ln_data):
     )
 
 
+def _parse_ath_coingecko(payload):
+    """Extract BTC USD All-Time High integer from CoinGecko markets payload."""
+    if not isinstance(payload, list) or not payload or not isinstance(payload[0], dict):
+        return None
+    raw = payload[0].get("ath")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = int(round(float(raw)))
+    except (ValueError, TypeError):
+        return None
+    return value if value > 0 else None
+
+
+def _parse_ath_coinpaprika(payload):
+    """Extract BTC USD All-Time High integer from CoinPaprika ticker payload."""
+    if not isinstance(payload, dict):
+        return None
+    quotes = payload.get("quotes")
+    if not isinstance(quotes, dict):
+        return None
+    usd = quotes.get("USD")
+    if not isinstance(usd, dict):
+        return None
+    raw = usd.get("ath_price")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = int(round(float(raw)))
+    except (ValueError, TypeError):
+        return None
+    return value if value > 0 else None
+
+
+def fetch_btc_ath():
+    """Fetch BTC USD All-Time High from CoinGecko with CoinPaprika fallback."""
+    for name, url, parser in (
+        ("CoinGecko", ATH_COINGECKO_API_URL, _parse_ath_coingecko),
+        ("CoinPaprika", ATH_COINPAPRIKA_API_URL, _parse_ath_coinpaprika),
+    ):
+        response = None
+        try:
+            response = matrixportal.network.requests.get(url, timeout=10)
+            if response.status_code != 200:
+                timed_print(f"ATH ({name}) bad status:", response.status_code)
+                continue
+            value = parser(response.json())
+            if value is not None:
+                return value
+            timed_print(f"ATH ({name}) invalid payload")
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+            timed_print(f"ATH ({name}) Err:", e)
+        finally:
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:
+                    pass
+    return None
+
+
+def update_btc_ath(current_time):
+    """Periodically refresh the baseline BTC USD All-Time High."""
+    global btc_ath_usd, last_ath_fetch
+    if not ATH_ENABLED:
+        return
+    if (
+        last_ath_fetch is None
+        or current_time - last_ath_fetch >= ATH_REFRESH_INTERVAL
+    ):
+        fetched = fetch_btc_ath()
+        last_ath_fetch = current_time
+        if fetched is not None:
+            btc_ath_usd = max(btc_ath_usd, ATH_FLOOR_USD, fetched)
+            timed_print(f"BTC ATH baseline: {btc_ath_usd}")
+
+
+def record_btc_ath_price(btc_price, current_time):
+    """Check a live BTC price against the known ATH and trigger celebration on breakout."""
+    global btc_ath_usd, ath_celebration_price, ath_celebration_started
+    global ath_last_interrupt_price, ath_last_interrupt_time
+    global ath_pending_interrupt, network_stats_render_key
+
+    if not ATH_ENABLED or btc_price is None or isinstance(btc_price, bool):
+        return
+    try:
+        price_int = int(round(float(btc_price)))
+    except (ValueError, TypeError):
+        return
+    baseline = max(btc_ath_usd, ATH_FLOOR_USD)
+    if price_int <= baseline:
+        return
+
+    btc_ath_usd = price_int
+    ath_celebration_price = price_int
+    ath_celebration_started = current_time
+    timed_print(f"NEW ALL TIME HIGH: {price_int}")
+
+    should_interrupt = False
+    if ath_last_interrupt_time is None or ath_last_interrupt_price is None:
+        should_interrupt = True
+    elif current_time - ath_last_interrupt_time >= ATH_RETRIGGER_COOLDOWN:
+        should_interrupt = True
+    elif ath_last_interrupt_price > 0:
+        step_pct = (
+            (price_int - ath_last_interrupt_price) * 100.0 / ath_last_interrupt_price
+        )
+        if step_pct >= ATH_RETRIGGER_MIN_STEP_PCT:
+            should_interrupt = True
+
+    if should_interrupt:
+        ath_pending_interrupt = True
+        ath_last_interrupt_price = price_int
+        ath_last_interrupt_time = current_time
+
+    if display_mode == "all time high":
+        network_stats_render_key = None
+        render_network_stats("all time high")
+
+
+def _active_ath_price(current_time):
+    """Return the price to show on the ALL TIME HIGH screen, or None when inactive."""
+    if not ATH_ENABLED:
+        return None
+    if ATH_PREVIEW_PRICE is not None:
+        try:
+            preview = int(round(float(ATH_PREVIEW_PRICE)))
+            return preview if preview > 0 else None
+        except (ValueError, TypeError):
+            return None
+    if ath_celebration_price is None or ath_celebration_started is None:
+        return None
+    if current_time - ath_celebration_started < ATH_CELEBRATE_DURATION:
+        return ath_celebration_price
+    return None
+
+
+def _format_ath_price(price):
+    """Return (text, font, tight) for bold comma-less ATH display up through 8+ figures."""
+    price_int = max(0, int(round(price)))
+    raw = str(price_int)
+    font = big_number_font if big_number_font is not None else chart_header_font
+    airy_w, _ = _measure_bitmap_text(font, raw, tight=False)
+    if airy_w <= 60:
+        return (raw, font, False)
+    tight_w, _ = _measure_bitmap_text(font, raw, tight=True)
+    if tight_w <= 62:
+        return (raw, font, True)
+    compact = "{:.2f}M".format(price_int / 1000000.0)
+    compact_w, _ = _measure_bitmap_text(font, compact, tight=False)
+    if compact_w <= 60:
+        return (compact, font, False)
+    compact = "{:.1f}M".format(price_int / 1000000.0)
+    return (compact, font, True)
+
+
+def render_ath_screen(price):
+    """Render framed ALL TIME HIGH banner with bold comma-less price."""
+    if network_stats_bitmap is None or price is None:
+        return
+    network_stats_bitmap.fill(0)
+    for col in range(2, 62):
+        network_stats_bitmap[col, 0] = STATS_GREEN
+        network_stats_bitmap[col, 31] = STATS_GREEN
+
+    title = "ALL TIME HIGH"
+    title_w, _ = _measure_bitmap_text(chart_loading_font, title, tight=False)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        title,
+        max(1, (64 - title_w) // 2),
+        4,
+        STATS_AMBER,
+        tight=False,
+    )
+
+    price_text, font, tight = _format_ath_price(price)
+    price_w, _ = _measure_bitmap_text(font, price_text, tight=tight)
+    price_y = 14 if font is big_number_font else 16
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        font,
+        price_text,
+        max(1, (64 - price_w) // 2),
+        price_y,
+        STATS_WHITE,
+        tight=tight,
+    )
+
+
 def render_network_stats(mode):
     """Render the active network-stats screen into the shared bitmap when changed."""
     global network_stats_render_key
@@ -2799,6 +3011,9 @@ def render_network_stats(mode):
         render_key = ("hashrate", hashrate_data)
     elif mode == "lightning":
         render_key = ("lightning", lightning_data)
+    elif mode == "all time high":
+        ath_price = _active_ath_price(time.monotonic())
+        render_key = ("all time high", ath_price)
     else:
         return
     if render_key == network_stats_render_key:
@@ -2817,12 +3032,14 @@ def render_network_stats(mode):
         render_hashrate_screen(hashrate_data)
     elif mode == "lightning":
         render_lightning_screen(lightning_data)
+    elif mode == "all time high":
+        render_ath_screen(ath_price)
     network_stats_render_key = render_key
 
 
 def update_display_mode(current_time):
     global display_mode, display_mode_started, fear_greed_visible, chart_visible
-    global network_stats_visible
+    global network_stats_visible, ath_pending_interrupt
 
     gauge_ready = FEAR_GREED_ENABLED and fear_greed_value is not None
     chart_ready = conf_display_chart_enabled and (
@@ -2840,8 +3057,10 @@ def update_display_mode(current_time):
     block_1m_ready = _block_1m_state(last_displayed_block_height) is not None
     hashrate_ready = HASHRATE_ENABLED and hashrate_data is not None
     lightning_ready = LIGHTNING_ENABLED and lightning_data is not None
+    ath_ready = _active_ath_price(current_time) is not None
 
     feature_schedule = (
+        ("all time high", ath_ready, max(int(ATH_SHOW_FOR), 1)),
         ("24h chart", chart_ready, max(int(conf_display_chart_duration), 1)),
         ("fear & greed", gauge_ready, max(int(FEAR_GREED_SHOW_FOR), 1)),
         ("halving", halving_ready, max(int(HALVING_SHOW_FOR), 1)),
@@ -2865,6 +3084,11 @@ def update_display_mode(current_time):
         next_mode = "24h chart"
     elif FEAR_GREED_PHOTO_MODE and gauge_ready:
         next_mode = "fear & greed"
+    elif ath_pending_interrupt and ath_ready:
+        ath_pending_interrupt = False
+        next_mode = "all time high"
+        if display_mode == "all time high":
+            display_mode_started = current_time
     elif display_mode == "dashboard":
         if elapsed >= dashboard_duration:
             for mode_name, ready, _ in feature_schedule:
@@ -2899,6 +3123,7 @@ def update_display_mode(current_time):
             "block 1m",
             "hashrate",
             "lightning",
+            "all time high",
         )
         if fear_greed_visible:
             render_fear_greed_gauge()
@@ -3093,7 +3318,9 @@ while True:
             and block_height is not None
             and moscow_time is not None
         ):
-            record_chart_price(btc_price, time.monotonic())
+            now_mono = time.monotonic()
+            record_chart_price(btc_price, now_mono)
+            record_btc_ath_price(btc_price, now_mono)
             # Update display if the values have changed
             if btc_price != last_displayed_btc_price:
                 matrixportal.set_text(f"{btc_price}", PRICE_TEXT_INDEX)
@@ -3130,6 +3357,7 @@ while True:
     update_difficulty_adjustment(current_time)
     update_hashrate_stats(current_time)
     update_lightning_stats(current_time)
+    update_btc_ath(current_time)
     update_night_dimming(current_time)
     current_time = time.monotonic()
     update_display_mode(current_time)
