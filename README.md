@@ -49,6 +49,9 @@ Slow network requests can extend a view, but do not skip the next view.
 `FEAR_GREED_SHOW_EVERY = 180` controls the nominal full-cycle length;
 `FEAR_GREED_SHOW_FOR = 20` controls the gauge duration. Photo mode is off by
 default; set `FEAR_GREED_PHOTO_MODE = True` to hold the gauge on screen.
+The gauge defaults to CoinMarketCap's intraday index (`FEAR_GREED_SOURCE = "cmc"`)
+with automatic fallback to Alternative.me (`FEAR_GREED_FALLBACK_ENABLED = True`);
+set `FEAR_GREED_SOURCE = "alternative"` to prefer Alternative.me as primary.
 
 The chart reuses the original 48 half-hour OHLC buckets. Without a backfill
 endpoint configured, it starts with one live price after each reboot and fills
