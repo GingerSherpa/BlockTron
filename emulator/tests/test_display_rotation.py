@@ -24,6 +24,9 @@ FUNCTIONS = {
     "record_chart_price", "_chart_x", "_chart_y", "_draw_chart_line",
     "_chart_candle", "_chart_close", "render_price_chart", "update_display_mode",
     "update_fear_greed",
+    "_parse_cmc_fear_greed", "_parse_alternative_fear_greed",
+    "_fear_greed_fetch_order", "_fetch_fear_greed_from_cmc",
+    "_fetch_fear_greed_from_alternative", "fetch_fear_greed_index",
     "_chart_text_width", "_draw_chart_text", "_draw_chart_header",
     "_chart_loading_text_width", "_draw_chart_loading_text",
     "_draw_chart_loading_notice", "_render_price_chart",
@@ -83,7 +86,7 @@ def load_bdf_font(filename):
     return SimpleNamespace(get_glyph=glyphs.get)
 
 
-def firmware_namespace():
+def firmware_namespace(mock_fear_greed_fetch=True):
     selected = []
     for node in TREE.body:
         if isinstance(node, ast.FunctionDef) and node.name in FUNCTIONS:
@@ -101,7 +104,11 @@ def firmware_namespace():
                 and name not in ("price_chart_bitmap", "price_chart_palette", "price_chart_grid")
             ):
                 selected.append(node)
-    namespace = {"array": array, "json": json, "time": SimpleNamespace(monotonic=lambda: 0)}
+    namespace = {
+        "array": array,
+        "json": json,
+        "time": SimpleNamespace(monotonic=lambda: 0, time=lambda: 1796437000),
+    }
     exec(compile(ast.Module(body=selected, type_ignores=[]), str(CODE_PATH), "exec"), namespace)
     dashboard = SimpleNamespace(hidden=False)
     chart_grid = SimpleNamespace(hidden=True)
@@ -129,9 +136,10 @@ def firmware_namespace():
             network=SimpleNamespace(requests=SimpleNamespace(post=Mock(), get=Mock())),
         ),
         render_fear_greed_gauge=Mock(),
-        fetch_fear_greed_index=Mock(return_value=13),
         timed_print=Mock(),
     )
+    if mock_fear_greed_fetch:
+        namespace["fetch_fear_greed_index"] = Mock(return_value=13)
     namespace["_update_price_chart_palette"](namespace["active_dim_level"])
     namespace["_update_network_stats_palette"](namespace["active_dim_level"])
     return namespace
@@ -1102,6 +1110,117 @@ class BitcoinHistoryTests(unittest.TestCase):
         exec(compiled, namespace)
         namespace["fetch_cloud_settings"]()
         self.assertFalse(namespace["BTC_HISTORY_ENABLED"])
+
+
+class FearGreedFeedTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace(mock_fear_greed_fetch=False)
+
+    @staticmethod
+    def _mock_response(status_code=200, payload=None):
+        resp = Mock(status_code=status_code)
+        resp.json.return_value = payload
+        return resp
+
+    def test_parse_cmc_prefers_historical_now_and_rounds_floats(self):
+        parse = self.firmware["_parse_cmc_fear_greed"]
+        payload = {
+            "data": {
+                "dataList": [{"score": 3, "timestamp": "1796342400"}],
+                "historicalValues": {
+                    "now": {"score": 2.6, "name": "Extreme fear", "timestamp": "1796436490"}
+                },
+            }
+        }
+        self.assertEqual(parse(payload), 3)
+
+    def test_parse_cmc_falls_back_to_latest_datalist_entry(self):
+        parse = self.firmware["_parse_cmc_fear_greed"]
+        payload = {
+            "data": {
+                "dataList": [
+                    {"score": 14, "timestamp": "1796342400"},
+                    {"score": 21, "timestamp": "1796436490"},
+                ]
+            }
+        }
+        self.assertEqual(parse(payload), 21)
+
+    def test_parsers_reject_out_of_range_and_malformed_payloads(self):
+        parse_cmc = self.firmware["_parse_cmc_fear_greed"]
+        parse_alt = self.firmware["_parse_alternative_fear_greed"]
+        self.assertIsNone(parse_cmc({"data": {"historicalValues": {"now": {"score": 105}}}}))
+        self.assertIsNone(parse_cmc({"data": {}}))
+        self.assertIsNone(parse_cmc(None))
+        self.assertIsNone(parse_alt({"data": [{"value": "-1"}]}))
+        self.assertIsNone(parse_alt({"data": [{"value": "abc"}]}))
+        self.assertIsNone(parse_alt({}))
+
+    def test_fetch_order_defaults_to_cmc_then_alternative(self):
+        fw = self.firmware
+        self.assertEqual(fw["_fear_greed_fetch_order"](), ("cmc", "alternative"))
+        fw["FEAR_GREED_SOURCE"] = "alternative"
+        self.assertEqual(fw["_fear_greed_fetch_order"](), ("alternative", "cmc"))
+        fw["FEAR_GREED_FALLBACK_ENABLED"] = False
+        self.assertEqual(fw["_fear_greed_fetch_order"](), ("alternative",))
+        fw["FEAR_GREED_SOURCE"] = "cmc"
+        self.assertEqual(fw["_fear_greed_fetch_order"](), ("cmc",))
+
+    def test_primary_cmc_succeeds_without_calling_fallback(self):
+        fw = self.firmware
+        cmc_resp = self._mock_response(
+            200,
+            {"data": {"historicalValues": {"now": {"score": 2}}}},
+        )
+        fw["matrixportal"].network.requests.get.return_value = cmc_resp
+        self.assertEqual(fw["fetch_fear_greed_index"](), 2)
+        fw["matrixportal"].network.requests.get.assert_called_once_with(
+            "https://api.coinmarketcap.com/data-api/v3/fear-greed/chart"
+            "?start=1796264200&end=1796437000",
+            timeout=10,
+        )
+        cmc_resp.close.assert_called_once()
+
+    def test_cmc_failure_falls_back_to_alternative_me(self):
+        fw = self.firmware
+        cmc_resp = self._mock_response(403, {})
+        alt_resp = self._mock_response(200, {"data": [{"value": "9"}]})
+        fw["matrixportal"].network.requests.get.side_effect = [cmc_resp, alt_resp]
+        self.assertEqual(fw["fetch_fear_greed_index"](), 9)
+        self.assertEqual(fw["matrixportal"].network.requests.get.call_count, 2)
+        cmc_resp.close.assert_called_once()
+        alt_resp.close.assert_called_once()
+
+    def test_unsynced_clock_skips_cmc_and_uses_alternative_fallback(self):
+        fw = self.firmware
+        fw["time"] = SimpleNamespace(monotonic=lambda: 0, time=lambda: 946684800)
+        alt_resp = self._mock_response(200, {"data": [{"value": "12"}]})
+        fw["matrixportal"].network.requests.get.return_value = alt_resp
+        self.assertEqual(fw["fetch_fear_greed_index"](), 12)
+        fw["matrixportal"].network.requests.get.assert_called_once_with(
+            fw["FEAR_GREED_API_URL"], timeout=10
+        )
+
+    def test_alternative_primary_falls_back_to_cmc_on_network_error(self):
+        fw = self.firmware
+        fw["FEAR_GREED_SOURCE"] = "alternative"
+        cmc_resp = self._mock_response(
+            200,
+            {"data": {"historicalValues": {"now": {"score": 44}}}},
+        )
+        fw["matrixportal"].network.requests.get.side_effect = [OSError("timeout"), cmc_resp]
+        self.assertEqual(fw["fetch_fear_greed_index"](), 44)
+        self.assertEqual(fw["matrixportal"].network.requests.get.call_count, 2)
+        cmc_resp.close.assert_called_once()
+
+    def test_fallback_disabled_stops_after_primary_failure(self):
+        fw = self.firmware
+        fw["FEAR_GREED_FALLBACK_ENABLED"] = False
+        cmc_resp = self._mock_response(500, {})
+        fw["matrixportal"].network.requests.get.return_value = cmc_resp
+        self.assertIsNone(fw["fetch_fear_greed_index"]())
+        self.assertEqual(fw["matrixportal"].network.requests.get.call_count, 1)
+        cmc_resp.close.assert_called_once()
 
 
 if __name__ == "__main__":

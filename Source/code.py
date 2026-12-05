@@ -420,13 +420,20 @@ BTC_HISTORY_EVENTS = {
 }
 
 # ------------------------- Fear & Greed Gauge ---------------------------------
-# Set FEAR_GREED_ENABLED = True to rotate a Fear & Greed index gauge
-# (alternative.me) onto the display alongside the dashboard.
+# Set FEAR_GREED_ENABLED = True to rotate a Fear & Greed index gauge onto the
+# display alongside the dashboard. Uses CoinMarketCap ("cmc") by default with
+# automatic fallback to Alternative.me ("alternative").
 FEAR_GREED_ENABLED = True
 FEAR_GREED_PHOTO_MODE = False
 FEAR_GREED_SHOW_EVERY = 180  # Seconds from one gauge appearance to the next
 FEAR_GREED_SHOW_FOR = 20  # Seconds the gauge stays on screen each time
-FEAR_GREED_REFRESH_INTERVAL = 3600  # Index updates daily; hourly is plenty
+FEAR_GREED_REFRESH_INTERVAL = 900  # Refresh every 15 min (CMC updates intraday)
+FEAR_GREED_SOURCE = "cmc"  # Primary feed: "cmc" (CoinMarketCap) or "alternative"
+FEAR_GREED_FALLBACK_ENABLED = True  # Try secondary feed if primary fails
+FEAR_GREED_CMC_API_URL = (
+    "https://api.coinmarketcap.com/data-api/v3/fear-greed/chart"
+)
+FEAR_GREED_CMC_WINDOW_SECONDS = 172800  # 48h query window for CMC chart endpoint
 FEAR_GREED_API_URL = "https://api.alternative.me/fng/?limit=1"
 FEAR_GREED_FONT = "/fonts/4x6-lean.bdf"
 # (upper bound of band, label, LED color) for each classification band
@@ -1580,7 +1587,87 @@ def update_time_display(force=False):
         timed_print(f"Time Update Error: {e}")
 
 
-def fetch_fear_greed_index():
+def _parse_cmc_fear_greed(payload):
+    """Extract an integer Fear & Greed score (0-100) from a CMC chart payload."""
+    if not isinstance(payload, dict):
+        return None
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
+    raw_score = None
+    historical = data.get("historicalValues")
+    if isinstance(historical, dict):
+        now_entry = historical.get("now")
+        if isinstance(now_entry, dict) and now_entry.get("score") is not None:
+            raw_score = now_entry.get("score")
+    if raw_score is None:
+        data_list = data.get("dataList")
+        if isinstance(data_list, list) and data_list:
+            latest = data_list[-1]
+            if isinstance(latest, dict):
+                raw_score = latest.get("score")
+    if raw_score is None:
+        return None
+    try:
+        value = int(round(float(raw_score)))
+    except (ValueError, TypeError):
+        return None
+    if 0 <= value <= 100:
+        return value
+    return None
+
+
+def _parse_alternative_fear_greed(payload):
+    """Extract an integer Fear & Greed score (0-100) from an alternative.me payload."""
+    try:
+        value = int(payload["data"][0]["value"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    if 0 <= value <= 100:
+        return value
+    return None
+
+
+def _fear_greed_fetch_order():
+    """Return the ordered tuple of Fear & Greed sources to attempt."""
+    primary = (FEAR_GREED_SOURCE or "cmc").strip().lower()
+    if primary == "alternative":
+        return ("alternative", "cmc") if FEAR_GREED_FALLBACK_ENABLED else ("alternative",)
+    return ("cmc", "alternative") if FEAR_GREED_FALLBACK_ENABLED else ("cmc",)
+
+
+def _fetch_fear_greed_from_cmc():
+    """Fetch the latest Fear & Greed index (0-100) from CoinMarketCap."""
+    now = int(time.time())
+    if now < 1700000000:
+        timed_print("Fear & Greed (CMC) skipped: clock not synced")
+        return None
+    url = (
+        f"{FEAR_GREED_CMC_API_URL}"
+        f"?start={now - FEAR_GREED_CMC_WINDOW_SECONDS}&end={now}"
+    )
+    response = None
+    try:
+        response = matrixportal.network.requests.get(url, timeout=10)
+        if response.status_code != 200:
+            timed_print("Fear & Greed (CMC) bad status:", response.status_code)
+            return None
+        value = _parse_cmc_fear_greed(response.json())
+        if value is not None:
+            return value
+        timed_print("Fear & Greed (CMC) invalid payload")
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        timed_print("Fear & Greed (CMC) Err:", e)
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+    return None
+
+
+def _fetch_fear_greed_from_alternative():
     """Fetch the latest Fear & Greed index (0-100) from alternative.me."""
     response = None
     try:
@@ -1588,20 +1675,35 @@ def fetch_fear_greed_index():
             FEAR_GREED_API_URL, timeout=10
         )
         if response.status_code != 200:
-            timed_print("Fear & Greed bad status:", response.status_code)
+            timed_print("Fear & Greed (Alternative.me) bad status:", response.status_code)
             return None
-        value = int(response.json()["data"][0]["value"])
-        if 0 <= value <= 100:
+        value = _parse_alternative_fear_greed(response.json())
+        if value is not None:
             return value
-        timed_print("Fear & Greed value out of range:", value)
+        timed_print("Fear & Greed (Alternative.me) invalid payload")
     except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
-        timed_print("Fear & Greed Err:", e)
+        timed_print("Fear & Greed (Alternative.me) Err:", e)
     finally:
         if response is not None:
             try:
                 response.close()
             except Exception:
                 pass
+    return None
+
+
+def fetch_fear_greed_index():
+    """Fetch the latest Fear & Greed index (0-100) with primary/fallback feeds."""
+    sources = _fear_greed_fetch_order()
+    for index, source in enumerate(sources):
+        if index > 0:
+            timed_print("Fear & Greed falling back to:", source)
+        if source == "cmc":
+            value = _fetch_fear_greed_from_cmc()
+        else:
+            value = _fetch_fear_greed_from_alternative()
+        if value is not None:
+            return value
     return None
 
 
