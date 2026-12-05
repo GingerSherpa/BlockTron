@@ -108,6 +108,22 @@ the dashboard deadline delays the next view until it finishes rather than
 overlapping or skipping that view. This can make the effective ticker interval
 longer than two minutes.
 
+Additional full-screen modes rotate cleanly inside the same shared display
+scheduler (each has a dedicated `*_ENABLED` toggle and `*_SHOW_FOR` duration in
+`Source/code.py`):
+- **Block 1,000,000 Countdown & Celebration** (`BLOCK_1M_ENABLED = True`): uses
+  the live block height (no extra API requests) to display remaining blocks and
+  estimated days/hours until block `1,000,000`, switches to a framed
+  `MILLIONTH BLOCK` celebration card for blocks `1,000,000..1,000,999`, and
+  automatically retires once height reaches `1,001,000`.
+- **Hashrate + 30-Day Sparkline** (`HASHRATE_ENABLED = True`): polls
+  `mempool.space/api/v1/mining/hashrate/1m` every hour to show current network
+  hashrate (auto-scaling from `EH/S` to `ZH/S` at `1000 EH/s`), difficulty in
+  `T`, 30-day percent change, and a 30-point sparkline.
+- **Lightning Network Stats** (`LIGHTNING_ENABLED = True`): polls
+  `mempool.space/api/v1/lightning/statistics/latest` every hour to display
+  public BTC capacity, node count, and channel count.
+
 Run the firmware rotation and renderer tests with
 `python3 -m unittest discover -s emulator/tests -v`.
 

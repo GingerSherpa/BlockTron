@@ -19,7 +19,13 @@ FUNCTIONS = {
     "fetch_mempool_fees", "update_mempool_fees", "render_mempool_screen",
     "fetch_difficulty_adjustment", "update_difficulty_adjustment",
     "render_difficulty_screen", "get_today_btc_history_event",
-    "_draw_pixel_icon", "render_btc_history_screen", "render_network_stats",
+    "_draw_pixel_icon", "render_btc_history_screen",
+    "_block_1m_state", "render_block_1m_screen",
+    "_parse_hashrate_payload", "fetch_hashrate_stats",
+    "update_hashrate_stats", "render_hashrate_screen",
+    "_parse_lightning_payload", "_format_compact_count",
+    "fetch_lightning_stats", "update_lightning_stats", "render_lightning_screen",
+    "render_network_stats",
     "_chart_index", "_append_chart_bucket", "_reset_chart_history",
     "record_chart_price", "_chart_x", "_chart_y", "_draw_chart_line",
     "_chart_candle", "_chart_close", "render_price_chart", "update_display_mode",
@@ -46,6 +52,8 @@ STATE_NAMES = {
     "last_displayed_block_height",
     "mempool_fees", "last_mempool_fetch",
     "difficulty_data", "last_difficulty_fetch",
+    "hashrate_data", "last_hashrate_fetch",
+    "lightning_data", "last_lightning_fetch",
     "network_stats_visible", "network_stats_render_key",
     "network_stats_bitmap", "network_stats_palette", "network_stats_grid",
     "api_chart_history_url", "device_id", "device_api_key",
@@ -70,7 +78,8 @@ class Bitmap:
 
 def load_bdf_font(filename):
     glyphs = {}
-    for block in (CODE_PATH.parent / "fonts" / filename).read_text().split("STARTCHAR")[1:]:
+    text = (CODE_PATH.parent / "fonts" / filename).read_text(encoding="latin-1")
+    for block in text.split("STARTCHAR")[1:]:
         lines = block.splitlines()
         codepoint = int(next(line for line in lines if line.startswith("ENCODING ")).split()[1])
         width, height, dx, dy = map(int, next(line for line in lines if line.startswith("BBX ")).split()[1:])
@@ -97,6 +106,7 @@ def firmware_namespace(mock_fear_greed_fetch=True):
                 name.startswith((
                     "PRICE_CHART_", "FEAR_GREED_", "conf_display_chart_",
                     "NIGHT_DIM_", "HALVING_", "MEMPOOL_", "DIFFICULTY_",
+                    "BLOCK_1M_", "HASHRATE_", "LIGHTNING_",
                     "STATS_", "BTC_HISTORY_",
                 ))
                 or name in STATE_NAMES
@@ -122,6 +132,7 @@ def firmware_namespace(mock_fear_greed_fetch=True):
         network_stats_palette=[0] * (len(namespace["STATS_COLORS"]) + 1),
         chart_header_font=load_bdf_font("5x8-lean.bdf"),
         chart_loading_font=load_bdf_font("4x6-lean.bdf"),
+        big_number_font=load_bdf_font("Arial-Bold-12.bdf"),
         price_chart_grid=chart_grid,
         fear_greed_grid=gauge_grid,
         network_stats_grid=stats_grid,
@@ -551,6 +562,7 @@ class DisplayRotationTests(unittest.TestCase):
         self.firmware["HALVING_ENABLED"] = False
         self.firmware["MEMPOOL_ENABLED"] = False
         self.firmware["DIFFICULTY_ENABLED"] = False
+        self.firmware["BLOCK_1M_ENABLED"] = False
         self.firmware["record_chart_price"](100, 0)
 
     def assert_mode(self, timestamp, expected):
@@ -720,6 +732,7 @@ class DisplayRotationTests(unittest.TestCase):
 class NetworkStatsAndNightDimTests(unittest.TestCase):
     def setUp(self):
         self.firmware = firmware_namespace()
+        self.firmware["BLOCK_1M_ENABLED"] = False
         self.firmware["record_chart_price"](54000, 0)
         self.firmware["last_displayed_block_height"] = 978671
         self.firmware["mempool_fees"] = (4, 8, 14)
@@ -945,6 +958,7 @@ class NetworkStatsAndNightDimTests(unittest.TestCase):
 class BitcoinHistoryTests(unittest.TestCase):
     def setUp(self):
         self.firmware = firmware_namespace()
+        self.firmware["BLOCK_1M_ENABLED"] = False
         self.firmware["record_chart_price"](65000, 0)
         self.firmware["last_displayed_block_height"] = 940000
         self.firmware["mempool_fees"] = (4, 8, 15)
@@ -1221,6 +1235,113 @@ class FearGreedFeedTests(unittest.TestCase):
         self.assertIsNone(fw["fetch_fear_greed_index"]())
         self.assertEqual(fw["matrixportal"].network.requests.get.call_count, 1)
         cmc_resp.close.assert_called_once()
+
+
+class NetworkModesTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace()
+
+    @staticmethod
+    def _mock_response(status_code=200, payload=None):
+        resp = Mock(status_code=status_code)
+        resp.json.return_value = payload
+        return resp
+
+    def test_block_1m_countdown_celebration_and_auto_retire(self):
+        fw = self.firmware
+        self.assertEqual(fw["_block_1m_state"](978823)[0], "countdown")
+        self.assertEqual(fw["_block_1m_state"](978823)[1], 21177)
+        fw["render_block_1m_screen"](978823)
+        self.assertTrue(fw["network_stats_bitmap"].pixels)
+
+        # Milestone celebration active from 1,000,000 through 1,000,999
+        self.assertEqual(fw["_block_1m_state"](1000000)[0], "celebrate")
+        fw["render_block_1m_screen"](1000000)
+        pixels = fw["network_stats_bitmap"].pixels
+        self.assertTrue(pixels)
+        # Orange top and bottom accent bars at y=0 and y=31
+        self.assertEqual(pixels[(2, 0)], fw["STATS_ORANGE"])
+        self.assertEqual(pixels[(61, 31)], fw["STATS_ORANGE"])
+
+        # Auto-retires cleanly once 1,001,000 is reached
+        self.assertIsNone(fw["_block_1m_state"](1001000))
+
+    def test_hashrate_parse_fetch_and_render_eh_and_zh(self):
+        fw = self.firmware
+        payload = {
+            "currentHashrate": 980.5e18,
+            "currentDifficulty": 145.1e12,
+            "hashrates": [
+                {"avgHashrate": 920e18},
+                {"avgHashrate": 960e18},
+                {"avgHashrate": 1050e18},
+                {"avgHashrate": 980.5e18},
+            ],
+        }
+        resp = self._mock_response(200, payload)
+        fw["matrixportal"].network.requests.get.return_value = resp
+        fw["update_hashrate_stats"](10)
+        self.assertEqual(fw["hashrate_data"][0], 980.5)
+        self.assertEqual(fw["hashrate_data"][1], 145.1)
+        self.assertEqual(len(fw["hashrate_data"][2]), 4)
+        resp.close.assert_called_once()
+
+        # Render EH/S, ZH/S, and single-point fallback cleanly inside 64x32 bounds
+        fw["render_hashrate_screen"](fw["hashrate_data"])
+        pixels = fw["network_stats_bitmap"].pixels
+        self.assertTrue(pixels)
+        # No gray baseline bar at y=30
+        self.assertNotIn(fw["STATS_DIM"], pixels.values())
+        fw["render_hashrate_screen"]((1056.0, 150.0, (980.0, 1020.0, 1056.0)))
+        self.assertTrue(fw["network_stats_bitmap"].pixels)
+        fw["render_hashrate_screen"]((980.0, 145.0, (980.0,)))
+        self.assertEqual(fw["network_stats_bitmap"].pixels[(61, 24)], fw["STATS_WHITE"])
+
+    def test_lightning_parse_fetch_and_render(self):
+        fw = self.firmware
+        payload = {
+            "latest": {
+                "total_capacity": 375379668018,
+                "node_count": 16230,
+                "channel_count": 32518,
+            }
+        }
+        resp = self._mock_response(200, payload)
+        fw["matrixportal"].network.requests.get.return_value = resp
+        fw["update_lightning_stats"](10)
+        self.assertEqual(fw["lightning_data"], (3754, 16230, 32518))
+        resp.close.assert_called_once()
+
+        fw["render_lightning_screen"](fw["lightning_data"])
+        pixels = fw["network_stats_bitmap"].pixels
+        self.assertTrue(pixels)
+        # No gray divider line under LIGHTNING header
+        self.assertNotIn(fw["STATS_DIM"], pixels.values())
+        self.assertEqual(fw["_format_compact_count"](16230), "16.2K")
+        self.assertEqual(fw["_format_compact_count"](950), "950")
+
+    def test_rotation_includes_block_1m_hashrate_and_lightning(self):
+        fw = self.firmware
+        fw["conf_display_chart_enabled"] = False
+        fw["FEAR_GREED_ENABLED"] = False
+        fw["HALVING_ENABLED"] = False
+        fw["MEMPOOL_ENABLED"] = False
+        fw["DIFFICULTY_ENABLED"] = False
+        fw["BTC_HISTORY_ENABLED"] = False
+        fw["last_displayed_block_height"] = 978823
+        fw["hashrate_data"] = (980.5, 145.1, (950.0, 980.5))
+        fw["lightning_data"] = (3754, 16230, 32518)
+        # 36s features (12 + 12 + 12) -> 144s dashboard
+        for ts, expected in (
+            (0, "dashboard"),
+            (143.9, "dashboard"),
+            (144, "block 1m"),
+            (156, "hashrate"),
+            (168, "lightning"),
+            (180, "dashboard"),
+        ):
+            fw["update_display_mode"](ts)
+            self.assertEqual(fw["display_mode"], expected, f"at t={ts}")
 
 
 if __name__ == "__main__":
