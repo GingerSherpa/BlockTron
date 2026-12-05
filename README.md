@@ -38,6 +38,79 @@ Designed for Adafruit CircuitPython 9.2.7 on 2025-04-01; Adafruit MatrixPortal S
 - Go to command palette and type "Tasks: Run Tasks"
 - Select or Type "Deploy to CircuitPython Device"
 
+# Display Rotation
+The firmware cycles through the dashboard (120 seconds), 24-hour BTC price chart
+(40 seconds), and Fear & Greed gauge (20 seconds), then repeats. One shared
+rotation keeps the gauge and chart sequential rather than overlapping. Dashboard
+layers, including the clock and ticker, are hidden during both full-screen views.
+If a feature is disabled or has no data, its slot returns to the dashboard.
+Slow network requests can extend a view, but do not skip the next view.
+
+`FEAR_GREED_SHOW_EVERY = 180` controls the nominal full-cycle length;
+`FEAR_GREED_SHOW_FOR = 20` controls the gauge duration. Photo mode is off by
+default; set `FEAR_GREED_PHOTO_MODE = True` to hold the gauge on screen.
+The gauge defaults to CoinMarketCap's intraday index (`FEAR_GREED_SOURCE = "cmc"`)
+with automatic fallback to Alternative.me (`FEAR_GREED_FALLBACK_ENABLED = True`);
+set `FEAR_GREED_SOURCE = "alternative"` to prefer Alternative.me as primary.
+
+The chart reuses the original 48 half-hour OHLC buckets. Without a backfill
+endpoint configured, it starts with one live price after each reboot and fills
+its rolling daily window over time (stored in RAM only). While history is
+accumulating from the right edge, a muted `LOADING 24H` notice is drawn in the
+bottom-left corner and automatically hides once the incoming chart gets within
+3 pixels of the text.
+The original filled-area layout has a white price header on the left and a
+signed percentage on the right, above the chart. Area fill is optional and off
+by default; when enabled, it is dimmer than the bright outline.
+The live line and optional fill are green when the latest close is at or above
+the first open in the displayed window, and red when below. Zero change stays
+green, matching the percentage header. Until a full day
+has accumulated, that direction covers only the history since startup.
+The line view initially shows a single point until another half-hour bucket is
+recorded. Gaps shorter than a day carry the previous close forward; a gap of a
+day or longer resets the window.
+
+The cloud settings endpoint can override these chart defaults:
+
+```json
+{
+  "conf_display_chart_enabled": true,
+  "conf_display_chart_style": "line",
+  "conf_display_chart_fill_enabled": false,
+  "conf_display_chart_duration": 40,
+  "api_chart_history_url": ""
+}
+```
+
+Setting `api_chart_history_url` (either in `Source/code.py` or via cloud
+settings) enables a one-time, non-fatal boot backfill hook. The device POSTs
+`{"device_id", "device_key", "buckets": 48, "bucket_seconds": 1800}` and
+accepts up to 48 oldest-to-newest prices or OHLC buckets (either a JSON list or
+an object under `"buckets"`, `"candles"`, `"history"`, or `"prices"`). If
+unset or unavailable, the device falls back cleanly to live accumulation with
+the bottom-left loading notice.
+
+Use `"candles"` instead of `"line"` for 24 aggregated hourly candles.
+Set `"conf_display_chart_fill_enabled": true` to shade beneath the line; this
+does not change candle rendering. The setting accepts JSON booleans.
+Unchanged chart data is not cleared and redrawn on each price fetch. In photo
+mode, live price updates still accumulate in history without redrawing the
+unchanged sample. Changes to chart data, style, or fill trigger a redraw.
+`PRICE_CHART_PHOTO_MODE` is off in the saved firmware. Temporarily enabling it
+at runtime holds an illustrative 48-point chart around $54,200 with roughly
++1% change. These sample prices never enter live history; restarting the saved
+firmware restores normal rotation and live data.
+
+The ticker is configured by `conf_api_ticker_refresh_interval` (120 seconds by
+default) and only scrolls on the dashboard. If due during a full-screen view,
+it waits for the dashboard. Scrolling is blocking, so a scroll that runs past
+the dashboard deadline delays the next view until it finishes rather than
+overlapping or skipping that view. This can make the effective ticker interval
+longer than two minutes.
+
+Run the firmware rotation and renderer tests with
+`python3 -m unittest discover -s emulator/tests -v`.
+
 # Important Identifiers
 - microconstroller.nvm has a few flags:
   - Index 0:
