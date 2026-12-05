@@ -101,6 +101,21 @@ DIFFICULTY_SHOW_FOR = 20        # Seconds the difficulty gauge stays on screen
 DIFFICULTY_REFRESH_INTERVAL = 900  # Seconds between mempool.space difficulty fetches
 DIFFICULTY_API_URL = "https://mempool.space/api/v1/difficulty-adjustment"
 
+BLOCK_1M_ENABLED = True
+BLOCK_1M_SHOW_FOR = 12          # Seconds the Block 1M countdown stays on screen
+BLOCK_1M_TARGET = 1000000       # Millionth Bitcoin block target
+BLOCK_1M_CELEBRATE_BLOCKS = 1000  # Keep celebration active for 1000 blocks after 1M
+
+HASHRATE_ENABLED = True
+HASHRATE_SHOW_FOR = 12          # Seconds the hashrate sparkline stays on screen
+HASHRATE_REFRESH_INTERVAL = 3600  # Seconds between mempool.space hashrate fetches
+HASHRATE_API_URL = "https://mempool.space/api/v1/mining/hashrate/1m"
+
+LIGHTNING_ENABLED = True
+LIGHTNING_SHOW_FOR = 12         # Seconds the Lightning stats screen stays on screen
+LIGHTNING_REFRESH_INTERVAL = 3600  # Seconds between mempool.space Lightning fetches
+LIGHTNING_API_URL = "https://mempool.space/api/v1/lightning/statistics/latest"
+
 STATS_PROGRESS_BAR_TICKS = False  # Set True to show 25%/50%/75% tick marks inside progress bars
 
 STATS_COLORS = (
@@ -487,6 +502,10 @@ last_fear_greed_fetch = None
 fear_greed_visible = False
 mempool_fees = None
 difficulty_data = None
+hashrate_data = None
+last_hashrate_fetch = None
+lightning_data = None
+last_lightning_fetch = None
 network_stats_visible = False
 network_stats_render_key = None
 network_stats_bitmap = None
@@ -941,7 +960,9 @@ def setup_network_stats_display():
 chart_loading_font = bitmap_font.load_font(FEAR_GREED_FONT)
 chart_loading_font.load_glyphs("0123456789 +-.,/%~ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 chart_header_font = bitmap_font.load_font("/fonts/5x8-lean.bdf")
-chart_header_font.load_glyphs("0123456789+-.%K,")
+chart_header_font.load_glyphs("0123456789+-.%KM,")
+big_number_font = bitmap_font.load_font("/fonts/Arial-Bold-12.bdf")
+big_number_font.load_glyphs("0123456789.M")
 price_chart_bitmap = displayio.Bitmap(64, 32, 9)
 price_chart_palette = displayio.Palette(9)
 _update_price_chart_palette(active_dim_level)
@@ -954,7 +975,15 @@ matrixportal.display.root_group.append(price_chart_grid)
 if FEAR_GREED_ENABLED:
     setup_fear_greed_gauge()
 
-if HALVING_ENABLED or MEMPOOL_ENABLED or DIFFICULTY_ENABLED:
+if (
+    HALVING_ENABLED
+    or MEMPOOL_ENABLED
+    or DIFFICULTY_ENABLED
+    or BTC_HISTORY_ENABLED
+    or BLOCK_1M_ENABLED
+    or HASHRATE_ENABLED
+    or LIGHTNING_ENABLED
+):
     setup_network_stats_display()
 
 # -----------------------------------------------------------------------------
@@ -2341,6 +2370,409 @@ def render_btc_history_screen(event):
         )
 
 
+def _block_1m_state(block_height):
+    """Return ('countdown'|'celebrate', value, progress) for Block 1,000,000, or None."""
+    if not BLOCK_1M_ENABLED or block_height is None or block_height <= 0:
+        return None
+    if block_height < BLOCK_1M_TARGET:
+        remaining = BLOCK_1M_TARGET - block_height
+        progress = block_height / float(BLOCK_1M_TARGET)
+        return ("countdown", remaining, progress)
+    if block_height < BLOCK_1M_TARGET + BLOCK_1M_CELEBRATE_BLOCKS:
+        return ("celebrate", block_height, 1.0)
+    return None
+
+
+def render_block_1m_screen(block_height):
+    """Render Block 1,000,000 countdown progress or milestone celebration."""
+    if network_stats_bitmap is None:
+        return
+    state = _block_1m_state(block_height)
+    if state is None:
+        return
+    network_stats_bitmap.fill(0)
+    kind, value, progress = state
+    if kind == "celebrate":
+        for col in range(2, 62):
+            network_stats_bitmap[col, 0] = STATS_ORANGE
+            network_stats_bitmap[col, 31] = STATS_ORANGE
+        title = "MILLIONTH BLOCK"
+        title_w, _ = _measure_bitmap_text(chart_loading_font, title, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            title,
+            max(1, (64 - title_w) // 2),
+            4,
+            STATS_AMBER,
+            tight=True,
+        )
+        num_text = str(BLOCK_1M_TARGET)
+        num_font = big_number_font if big_number_font is not None else chart_header_font
+        num_w, _ = _measure_bitmap_text(num_font, num_text, tight=True)
+        num_y = 14 if num_font is big_number_font else 16
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            num_font,
+            num_text,
+            max(1, (64 - num_w) // 2),
+            num_y,
+            STATS_WHITE,
+            tight=True,
+        )
+        return
+
+    remaining = value
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "BLOCK 1M", 2, 1, STATS_ORANGE, tight=True
+    )
+    pct_text = "{:.1f}%".format(progress * 100.0)
+    pct_w, _ = _measure_bitmap_text(chart_loading_font, pct_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        pct_text,
+        62 - pct_w,
+        1,
+        STATS_WHITE,
+        tight=True,
+    )
+
+    rem_text = str(remaining)
+    rem_w, _ = _measure_bitmap_text(chart_header_font, rem_text, tight=True)
+    blk_w, _ = _measure_bitmap_text(chart_loading_font, "BLK", tight=True)
+    hero_x = max(2, (64 - (rem_w + 3 + blk_w)) // 2)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_header_font, rem_text, hero_x, 9, STATS_WHITE, tight=True
+    )
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        "BLK",
+        hero_x + rem_w + 3,
+        10,
+        STATS_AMBER,
+        tight=True,
+    )
+
+    _draw_progress_bar(
+        network_stats_bitmap, 2, 18, 60, 6, progress, STATS_ORANGE, STATS_DIM
+    )
+
+    height_text = str(block_height)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, height_text, 2, 26, STATS_CYAN, tight=True
+    )
+    eta_days = remaining * 10.0 / 1440.0
+    if eta_days >= 1.0:
+        eta_text = "{}D".format(int(round(eta_days)))
+    else:
+        eta_text = "{}H".format(max(1, int(round(remaining * 10.0 / 60.0))))
+    eta_w, _ = _measure_bitmap_text(chart_loading_font, eta_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        eta_text,
+        62 - eta_w,
+        26,
+        STATS_AMBER,
+        tight=True,
+    )
+
+
+def _parse_hashrate_payload(payload):
+    """Parse mempool.space hashrate JSON into (curr_eh, diff_t, points_eh)."""
+    if not isinstance(payload, dict):
+        return None
+    raw_curr = payload.get("currentHashrate")
+    if raw_curr is None or isinstance(raw_curr, bool):
+        return None
+    try:
+        curr_eh = float(raw_curr) / 1e18
+    except (ValueError, TypeError):
+        return None
+    if curr_eh <= 0:
+        return None
+    raw_diff = payload.get("currentDifficulty")
+    diff_t = 0.0
+    if raw_diff is not None and not isinstance(raw_diff, bool):
+        try:
+            diff_t = max(0.0, float(raw_diff) / 1e12)
+        except (ValueError, TypeError):
+            diff_t = 0.0
+    points = []
+    raw_list = payload.get("hashrates")
+    if isinstance(raw_list, list):
+        for entry in raw_list[-30:]:
+            if not isinstance(entry, dict):
+                continue
+            val = entry.get("avgHashrate")
+            if val is None or isinstance(val, bool):
+                continue
+            try:
+                eh = float(val) / 1e18
+            except (ValueError, TypeError):
+                continue
+            if eh > 0:
+                points.append(round(eh, 1))
+    if not points:
+        points.append(round(curr_eh, 1))
+    return (round(curr_eh, 1), round(diff_t, 1), tuple(points))
+
+
+def fetch_hashrate_stats():
+    """Fetch 30-day Bitcoin network hashrate from mempool.space (non-fatal)."""
+    response = None
+    try:
+        response = matrixportal.network.requests.get(HASHRATE_API_URL, timeout=10)
+        if response.status_code != 200:
+            timed_print("Hashrate bad status:", response.status_code)
+            return None
+        parsed = _parse_hashrate_payload(response.json())
+        if parsed is not None:
+            return parsed
+        timed_print("Hashrate invalid payload")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        timed_print("Hashrate Err:", e)
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+    return None
+
+
+def update_hashrate_stats(current_time):
+    """Refresh network hashrate data independently of display rotation."""
+    global hashrate_data, last_hashrate_fetch, network_stats_render_key
+    if not HASHRATE_ENABLED:
+        return
+    if (
+        last_hashrate_fetch is None
+        or current_time - last_hashrate_fetch >= HASHRATE_REFRESH_INTERVAL
+    ):
+        parsed = fetch_hashrate_stats()
+        last_hashrate_fetch = current_time
+        if parsed is not None:
+            timed_print(f"Hashrate: {parsed[0]:.0f} EH/s ({parsed[1]:.0f}T)")
+            if parsed != hashrate_data:
+                hashrate_data = parsed
+                if display_mode == "hashrate":
+                    network_stats_render_key = None
+                    render_network_stats("hashrate")
+
+
+def render_hashrate_screen(hr_data):
+    """Render network hashrate (EH/S or ZH/S), difficulty, and 30d sparkline."""
+    if network_stats_bitmap is None or hr_data is None:
+        return
+    network_stats_bitmap.fill(0)
+    curr_eh, diff_t, points = hr_data
+
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "HASHRATE", 2, 1, STATS_ORANGE, tight=True
+    )
+    if diff_t > 0:
+        diff_text = "{:.0f}T".format(diff_t)
+        diff_w, _ = _measure_bitmap_text(chart_loading_font, diff_text, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            diff_text,
+            62 - diff_w,
+            1,
+            STATS_CYAN,
+            tight=True,
+        )
+
+    if curr_eh >= 1000.0:
+        val_text = "{:.2f}".format(curr_eh / 1000.0)
+        unit_text = "ZH/S"
+    else:
+        val_text = "{:.0f}".format(curr_eh)
+        unit_text = "EH/S"
+    val_w, _ = _measure_bitmap_text(chart_header_font, val_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_header_font, val_text, 2, 9, STATS_WHITE, tight=True
+    )
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        unit_text,
+        2 + val_w + 2,
+        10,
+        STATS_AMBER,
+        tight=True,
+    )
+
+    trend_color = STATS_GREEN
+    if len(points) >= 2 and points[0] > 0:
+        delta_pct = ((points[-1] - points[0]) / points[0]) * 100.0
+        trend_color = STATS_GREEN if delta_pct >= 0 else STATS_RED
+        delta_text = "{:+.0f}%".format(delta_pct)
+        delta_w, _ = _measure_bitmap_text(chart_loading_font, delta_text, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            delta_text,
+            62 - delta_w,
+            10,
+            trend_color,
+            tight=True,
+        )
+
+    if len(points) == 1:
+        for col in range(2, 62):
+            network_stats_bitmap[col, 24] = trend_color
+        network_stats_bitmap[61, 24] = STATS_WHITE
+        return
+
+    low = min(points)
+    high = max(points)
+    span = max(high - low, 1.0)
+    coords = []
+    count = len(points)
+    for idx, val in enumerate(points):
+        px = 2 + int(round(idx * 59.0 / (count - 1)))
+        py = 30 - int(round(((val - low) / span) * 12.0))
+        coords.append((px, py))
+
+    for idx in range(len(coords) - 1):
+        x0, y0 = coords[idx]
+        x1, y1 = coords[idx + 1]
+        steps = max(abs(x1 - x0), abs(y1 - y0), 1)
+        for step in range(steps + 1):
+            cx = int(round(x0 + (x1 - x0) * step / steps))
+            cy = int(round(y0 + (y1 - y0) * step / steps))
+            if 0 <= cx < 64 and 0 <= cy < 32:
+                network_stats_bitmap[cx, cy] = trend_color
+    last_x, last_y = coords[-1]
+    network_stats_bitmap[last_x, last_y] = STATS_WHITE
+
+
+def _parse_lightning_payload(payload):
+    """Parse mempool.space Lightning stats JSON into (btc_capacity, nodes, channels)."""
+    if not isinstance(payload, dict):
+        return None
+    latest = payload.get("latest") if isinstance(payload.get("latest"), dict) else payload
+    raw_cap = latest.get("total_capacity")
+    raw_nodes = latest.get("node_count")
+    raw_chans = latest.get("channel_count")
+    if any(
+        v is None or isinstance(v, bool) for v in (raw_cap, raw_nodes, raw_chans)
+    ):
+        return None
+    try:
+        cap_btc = max(0, int(round(float(raw_cap) / 1e8)))
+        nodes = max(0, int(round(float(raw_nodes))))
+        chans = max(0, int(round(float(raw_chans))))
+    except (ValueError, TypeError):
+        return None
+    if cap_btc <= 0 and nodes <= 0:
+        return None
+    return (cap_btc, nodes, chans)
+
+
+def _format_compact_count(count):
+    """Format large counts cleanly for 64x32 labels (e.g. 16230 -> 16.2K)."""
+    if count >= 1000000:
+        return "{:.1f}M".format(count / 1000000.0)
+    if count >= 1000:
+        return "{:.1f}K".format(count / 1000.0)
+    return str(count)
+
+
+def fetch_lightning_stats():
+    """Fetch public Lightning Network stats from mempool.space (non-fatal)."""
+    response = None
+    try:
+        response = matrixportal.network.requests.get(LIGHTNING_API_URL, timeout=10)
+        if response.status_code != 200:
+            timed_print("Lightning bad status:", response.status_code)
+            return None
+        parsed = _parse_lightning_payload(response.json())
+        if parsed is not None:
+            return parsed
+        timed_print("Lightning invalid payload")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        timed_print("Lightning Err:", e)
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+    return None
+
+
+def update_lightning_stats(current_time):
+    """Refresh Lightning Network stats independently of display rotation."""
+    global lightning_data, last_lightning_fetch, network_stats_render_key
+    if not LIGHTNING_ENABLED:
+        return
+    if (
+        last_lightning_fetch is None
+        or current_time - last_lightning_fetch >= LIGHTNING_REFRESH_INTERVAL
+    ):
+        parsed = fetch_lightning_stats()
+        last_lightning_fetch = current_time
+        if parsed is not None:
+            timed_print(
+                f"Lightning: {parsed[0]} BTC, {parsed[1]} nodes, {parsed[2]} chans"
+            )
+            if parsed != lightning_data:
+                lightning_data = parsed
+                if display_mode == "lightning":
+                    network_stats_render_key = None
+                    render_network_stats("lightning")
+
+
+def render_lightning_screen(ln_data):
+    """Render public Lightning Network capacity, nodes, and channels."""
+    if network_stats_bitmap is None or ln_data is None:
+        return
+    network_stats_bitmap.fill(0)
+    cap_btc, nodes, chans = ln_data
+
+    title = "LIGHTNING"
+    title_w, _ = _measure_bitmap_text(chart_loading_font, title, tight=False)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        title,
+        max(1, (64 - title_w) // 2),
+        1,
+        STATS_AMBER,
+        tight=False,
+    )
+
+    _draw_pixel_icon(network_stats_bitmap, "bolt", 2, 11)
+
+    cap_text = str(cap_btc)
+    cap_w, _ = _measure_bitmap_text(chart_header_font, cap_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_header_font, cap_text, 19, 9, STATS_WHITE, tight=True
+    )
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        "BTC",
+        19 + cap_w + 3,
+        10,
+        STATS_ORANGE,
+        tight=True,
+    )
+    nodes_text = "{} NODES".format(_format_compact_count(nodes))
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, nodes_text, 19, 17, STATS_CYAN, tight=True
+    )
+    chans_text = "{} CHANS".format(_format_compact_count(chans))
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, chans_text, 19, 25, STATS_GREEN, tight=True
+    )
+
+
 def render_network_stats(mode):
     """Render the active network-stats screen into the shared bitmap when changed."""
     global network_stats_render_key
@@ -2353,6 +2785,12 @@ def render_network_stats(mode):
     elif mode == "btc history":
         history_event = get_today_btc_history_event()
         render_key = ("btc history", history_event)
+    elif mode == "block 1m":
+        render_key = ("block 1m", last_displayed_block_height)
+    elif mode == "hashrate":
+        render_key = ("hashrate", hashrate_data)
+    elif mode == "lightning":
+        render_key = ("lightning", lightning_data)
     else:
         return
     if render_key == network_stats_render_key:
@@ -2365,6 +2803,12 @@ def render_network_stats(mode):
         render_difficulty_screen(difficulty_data)
     elif mode == "btc history":
         render_btc_history_screen(history_event)
+    elif mode == "block 1m":
+        render_block_1m_screen(last_displayed_block_height)
+    elif mode == "hashrate":
+        render_hashrate_screen(hashrate_data)
+    elif mode == "lightning":
+        render_lightning_screen(lightning_data)
     network_stats_render_key = render_key
 
 
@@ -2385,13 +2829,19 @@ def update_display_mode(current_time):
     mempool_ready = MEMPOOL_ENABLED and mempool_fees is not None
     difficulty_ready = DIFFICULTY_ENABLED and difficulty_data is not None
     history_ready = get_today_btc_history_event() is not None
+    block_1m_ready = _block_1m_state(last_displayed_block_height) is not None
+    hashrate_ready = HASHRATE_ENABLED and hashrate_data is not None
+    lightning_ready = LIGHTNING_ENABLED and lightning_data is not None
 
     feature_schedule = (
         ("24h chart", chart_ready, max(int(conf_display_chart_duration), 1)),
         ("fear & greed", gauge_ready, max(int(FEAR_GREED_SHOW_FOR), 1)),
         ("halving", halving_ready, max(int(HALVING_SHOW_FOR), 1)),
+        ("block 1m", block_1m_ready, max(int(BLOCK_1M_SHOW_FOR), 1)),
         ("mempool", mempool_ready, max(int(MEMPOOL_SHOW_FOR), 1)),
         ("difficulty", difficulty_ready, max(int(DIFFICULTY_SHOW_FOR), 1)),
+        ("hashrate", hashrate_ready, max(int(HASHRATE_SHOW_FOR), 1)),
+        ("lightning", lightning_ready, max(int(LIGHTNING_SHOW_FOR), 1)),
         ("btc history", history_ready, max(int(BTC_HISTORY_SHOW_FOR), 1)),
     )
     total_feature_duration = sum(
@@ -2438,6 +2888,9 @@ def update_display_mode(current_time):
             "mempool",
             "difficulty",
             "btc history",
+            "block 1m",
+            "hashrate",
+            "lightning",
         )
         if fear_greed_visible:
             render_fear_greed_gauge()
@@ -2640,8 +3093,8 @@ while True:
             if block_height != last_displayed_block_height:
                 matrixportal.set_text(f"{block_height}", BLOCKHEIGHT_TEXT_INDEX)
                 last_displayed_block_height = block_height
-                if display_mode == "halving":
-                    render_network_stats("halving")
+                if display_mode in ("halving", "block 1m"):
+                    render_network_stats(display_mode)
             if conf_display_enable_moscow_time:
                 if moscow_time != last_displayed_moscow_time:
                     matrixportal.set_text(f"{moscow_time}", MOSCOW_TEXT_INDEX)
@@ -2667,6 +3120,8 @@ while True:
     update_fear_greed(current_time)
     update_mempool_fees(current_time)
     update_difficulty_adjustment(current_time)
+    update_hashrate_stats(current_time)
+    update_lightning_stats(current_time)
     update_night_dimming(current_time)
     current_time = time.monotonic()
     update_display_mode(current_time)
