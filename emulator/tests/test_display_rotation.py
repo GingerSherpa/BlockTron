@@ -25,6 +25,9 @@ FUNCTIONS = {
     "update_hashrate_stats", "render_hashrate_screen",
     "_parse_lightning_payload", "_format_compact_count",
     "fetch_lightning_stats", "update_lightning_stats", "render_lightning_screen",
+    "_parse_ath_coingecko", "_parse_ath_coinpaprika", "fetch_btc_ath",
+    "update_btc_ath", "record_btc_ath_price", "_active_ath_price",
+    "_format_ath_price", "render_ath_screen",
     "render_network_stats",
     "_chart_index", "_append_chart_bucket", "_reset_chart_history",
     "record_chart_price", "_chart_x", "_chart_y", "_draw_chart_line",
@@ -54,6 +57,10 @@ STATE_NAMES = {
     "difficulty_data", "last_difficulty_fetch",
     "hashrate_data", "last_hashrate_fetch",
     "lightning_data", "last_lightning_fetch",
+    "btc_ath_usd", "last_ath_fetch",
+    "ath_celebration_price", "ath_celebration_started",
+    "ath_last_interrupt_price", "ath_last_interrupt_time",
+    "ath_pending_interrupt",
     "network_stats_visible", "network_stats_render_key",
     "network_stats_bitmap", "network_stats_palette", "network_stats_grid",
     "api_chart_history_url", "device_id", "device_api_key",
@@ -107,7 +114,7 @@ def firmware_namespace(mock_fear_greed_fetch=True):
                     "PRICE_CHART_", "FEAR_GREED_", "conf_display_chart_",
                     "NIGHT_DIM_", "HALVING_", "MEMPOOL_", "DIFFICULTY_",
                     "BLOCK_1M_", "HASHRATE_", "LIGHTNING_",
-                    "STATS_", "BTC_HISTORY_",
+                    "STATS_", "BTC_HISTORY_", "ATH_",
                 ))
                 or name in STATE_NAMES
                 or name.startswith("price_chart_")
@@ -1299,6 +1306,83 @@ class NetworkModesTests(unittest.TestCase):
         ):
             fw["update_display_mode"](ts)
             self.assertEqual(fw["display_mode"], expected, f"at t={ts}")
+
+
+class AllTimeHighTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace()
+
+    @staticmethod
+    def _mock_response(status_code=200, payload=None):
+        resp = Mock(status_code=status_code)
+        resp.json.return_value = payload
+        return resp
+
+    def test_ath_fetch_falls_back_from_coingecko_to_coinpaprika(self):
+        fw = self.firmware
+        cg_fail = self._mock_response(429, {})
+        cp_ok = self._mock_response(200, {"quotes": {"USD": {"ath_price": 131500.4}}})
+        fw["matrixportal"].network.requests.get.side_effect = [cg_fail, cp_ok]
+        fw["update_btc_ath"](10)
+        self.assertEqual(fw["btc_ath_usd"], 131500)
+        cg_fail.close.assert_called_once()
+        cp_ok.close.assert_called_once()
+
+    def test_ath_price_formatting_across_6_7_and_8_figures(self):
+        fw = self.firmware
+        # 6 figures: airy Arial-Bold-12, no dollar sign, no commas
+        text6, font6, tight6 = fw["_format_ath_price"](127450)
+        self.assertEqual(text6, "127450")
+        self.assertIs(font6, fw["big_number_font"])
+        self.assertFalse(tight6)
+
+        # 7 figures: tight Arial-Bold-12, still fits in 64px without commas
+        text7, font7, tight7 = fw["_format_ath_price"](1250000)
+        self.assertEqual(text7, "1250000")
+        self.assertIs(font7, fw["big_number_font"])
+        self.assertTrue(tight7)
+
+        # 8 figures: compact M notation in Arial-Bold-12
+        text8, font8, _ = fw["_format_ath_price"](12500000)
+        self.assertEqual(text8, "12.50M")
+        self.assertIs(font8, fw["big_number_font"])
+
+        for sample in (127450, 1250000, 12500000):
+            fw["render_ath_screen"](sample)
+            self.assertTrue(fw["network_stats_bitmap"].pixels)
+
+    def test_ath_trigger_interrupt_and_anti_spam_hysteresis(self):
+        fw = self.firmware
+        fw["btc_ath_usd"] = 126080
+        fw["record_chart_price"](126000, 0)
+
+        # Price below ATH does not trigger
+        fw["record_btc_ath_price"](126000, 10)
+        self.assertIsNone(fw["_active_ath_price"](10))
+        self.assertFalse(fw["ath_pending_interrupt"])
+
+        # First breakout immediately triggers interrupt
+        fw["record_btc_ath_price"](127000, 20)
+        self.assertEqual(fw["_active_ath_price"](20), 127000)
+        self.assertTrue(fw["ath_pending_interrupt"])
+        fw["time"].monotonic = lambda: 20
+        fw["update_display_mode"](20)
+        self.assertEqual(fw["display_mode"], "all time high")
+        self.assertFalse(fw["ath_pending_interrupt"])
+
+        # Tiny tick (+$100, < 0.5%) inside cooldown updates displayed record without re-interrupting
+        fw["record_btc_ath_price"](127100, 50)
+        self.assertEqual(fw["_active_ath_price"](50), 127100)
+        self.assertFalse(fw["ath_pending_interrupt"])
+
+        # Meaningful jump (>= +0.5% above last interrupt 127000 -> >= 127635) re-interrupts immediately
+        fw["record_btc_ath_price"](128000, 60)
+        self.assertTrue(fw["ath_pending_interrupt"])
+
+        # Preview override works independently of live price
+        fw["ath_celebration_price"] = None
+        fw["ATH_PREVIEW_PRICE"] = 135000
+        self.assertEqual(fw["_active_ath_price"](100), 135000)
 
 
 if __name__ == "__main__":
