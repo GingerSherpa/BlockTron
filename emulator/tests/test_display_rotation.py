@@ -1744,14 +1744,22 @@ class MacroSoundMoneyTests(unittest.TestCase):
             )
             pixels = fw["network_stats_bitmap"].pixels
             self.assertTrue(pixels)
-            # Opt 2 7x7 orange BTC coin with white B at (1, 9)..(7, 15)
+            # Standalone classic serif orange ₿ icon (flush middle) at (2, 9)..(8, 15)
             coin_colors = {
-                c for (x, y), c in pixels.items() if 1 <= x <= 7 and 9 <= y <= 15
+                c for (x, y), c in pixels.items() if 2 <= x <= 8 and 9 <= y <= 15
             }
-            self.assertEqual(coin_colors, {fw["STATS_ORANGE"], fw["STATS_WHITE"]})
-            # 7x6 gold bars icon at (1, 17)..(7, 22)
+            self.assertEqual(coin_colors, {fw["STATS_ORANGE"]})
+            # Double vertical stems, top/bottom left serifs, flush middle, open bowls
+            self.assertEqual(pixels.get((4, 9)), fw["STATS_ORANGE"])
+            self.assertEqual(pixels.get((6, 9)), fw["STATS_ORANGE"])
+            self.assertEqual(pixels.get((3, 10)), fw["STATS_ORANGE"])
+            self.assertEqual(pixels.get((3, 14)), fw["STATS_ORANGE"])
+            self.assertNotIn((3, 12), pixels)
+            self.assertNotIn((5, 11), pixels)
+            self.assertNotIn((5, 13), pixels)
+            # 7x6 gold bars icon at (2, 18)..(8, 22)
             gold_colors = {
-                c for (x, y), c in pixels.items() if 1 <= x <= 7 and 17 <= y <= 22
+                c for (x, y), c in pixels.items() if 2 <= x <= 8 and 18 <= y <= 22
             }
             self.assertIn(fw["STATS_AMBER"], gold_colors)
 
