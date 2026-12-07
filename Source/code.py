@@ -183,14 +183,14 @@ MONTH_ABBR = (
 )
 
 MACRO_ICONS = {
-    "temple": (
-        "....O....",
-        "..OOOOO..",
-        "OOOOOOOOO",
-        ".O.O.O.O.",
-        ".O.O.O.O.",
-        ".O.O.O.O.",
-        "OOOOOOOOO",
+    "us_flag": (
+        "BBBBRRRRR",
+        "BWBBWWWWW",
+        "BBWBRRRRR",
+        "BBBBWWWWW",
+        "RRRRRRRRR",
+        "WWWWWWWWW",
+        "RRRRRRRRR",
     ),
     "gold_bars": (
         "..YYYYY..",
@@ -229,6 +229,7 @@ STATS_COLORS = (
     0xFFD000,  # 5: amber
     0x38B6FF,  # 6: cyan
     0x666666,  # 7: dim gray
+    0x2563FF,  # 8: US flag blue
 )
 STATS_WHITE = 1
 STATS_ORANGE = 2
@@ -237,6 +238,7 @@ STATS_RED = 4
 STATS_AMBER = 5
 STATS_CYAN = 6
 STATS_DIM = 7
+STATS_BLUE = 8
 
 # ------------------------- Bitcoin History ("On This Day") --------------------
 # On matching historic Bitcoin dates, announces the milestone once per cycle for
@@ -254,6 +256,7 @@ BTC_HISTORY_ICON_COLORS = {
     "Y": STATS_AMBER,
     "C": STATS_CYAN,
     "D": STATS_DIM,
+    "B": STATS_BLUE,
 }
 
 # 14x15 multi-color pixel-art icons rendered into the shared 64x32 stats bitmap.
@@ -3366,9 +3369,9 @@ def render_us_debt_screen(debt_tuple):
     latest_amt, debt_1y, debt_5y = debt_tuple
     network_stats_bitmap.fill(0)
 
-    _draw_macro_icon(network_stats_bitmap, "temple", 2, 1)
+    _draw_macro_icon(network_stats_bitmap, "us_flag", 2, 1)
     _draw_bitmap_text(
-        network_stats_bitmap, chart_loading_font, "US DEBT", 14, 2, STATS_ORANGE, tight=False
+        network_stats_bitmap, chart_loading_font, "US DEBT", 14, 2, STATS_WHITE, tight=False
     )
 
     hero = _format_debt_trillions(latest_amt, detailed=True)
@@ -3379,7 +3382,7 @@ def render_us_debt_screen(debt_tuple):
         hero,
         max(1, (64 - hero_w) // 2),
         9,
-        STATS_WHITE,
+        STATS_RED,
         tight=True,
     )
 

@@ -1609,10 +1609,16 @@ class MacroSoundMoneyTests(unittest.TestCase):
         fw["render_network_stats"]("us debt")
         pixels = fw["network_stats_bitmap"].pixels
         self.assertTrue(pixels)
-        # Orange temple icon on left of title, white hero value, red +pct deltas
-        self.assertIn(fw["STATS_ORANGE"], pixels.values())
+        # US flag icon (blue canton + red/white stripes), white header & rows, red hero & +pct deltas
+        self.assertIn(fw["STATS_BLUE"], pixels.values())
         self.assertIn(fw["STATS_WHITE"], pixels.values())
         self.assertIn(fw["STATS_RED"], pixels.values())
+        self.assertEqual(pixels.get((2, 1)), fw["STATS_BLUE"])
+        self.assertEqual(pixels.get((3, 2)), fw["STATS_WHITE"])
+        self.assertEqual(pixels.get((6, 1)), fw["STATS_RED"])
+        hero_colors = {c for (x, y), c in pixels.items() if 9 <= y <= 15}
+        self.assertEqual(hero_colors, {fw["STATS_RED"]})
+        self.assertNotIn(fw["STATS_ORANGE"], pixels.values())
 
         # Partial data (missing 5Y) still renders cleanly
         fw["render_us_debt_screen"]((40.81e12, 38.4e12, None))
