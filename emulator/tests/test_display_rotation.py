@@ -61,11 +61,11 @@ STATE_NAMES = {
     "STATUS_PIXEL_INDEX", "TICKER_TEXT_INDEX", "TIME_TEXT_INDEX",
     "PRICE_COLOR", "BLOCKHEIGHT_COLOR", "MOSCOW_COLOR",
     "STATUS_PIXEL_COLOR", "TICKER_COLOR", "TIME_COLOR",
-    "DASHBOARD_TEXT_COLORS", "DASHBOARD_MIN_SHOW_FOR",
+    "DASHBOARD_TEXT_COLORS", "DASHBOARD_MIN_SHOW_FOR", "DASHBOARD_POST_TICKER_HOLD",
     "MONTH_ABBR", "MACRO_ICONS",
     "GAUGE_WHITE_INDEX", "GAUGE_LABEL_INDEX",
     "TICKER_SYNC_WITH_SCREENS", "TICKER_SYNC_MIN_CHART_BUCKETS",
-    "display_mode", "display_mode_started", "chart_visible",
+    "display_mode", "display_mode_started", "last_ticker_finished", "chart_visible",
     "fear_greed_visible", "fear_greed_value", "last_fear_greed_fetch",
     "last_displayed_btc_price", "last_displayed_block_height",
     "mempool_fees", "last_mempool_fetch",
@@ -1904,6 +1904,52 @@ class MacroSoundMoneyTests(unittest.TestCase):
         self.assertFalse(namespace["BTC_GOLD_HISTORY_ENABLED"])
         self.assertFalse(namespace["SUPPLY_ENABLED"])
         self.assertFalse(namespace["SATS_USD_ENABLED"])
+
+    def test_dashboard_holds_after_blocking_ticker_scroll_and_allows_interrupts(self):
+        fw = self.firmware
+        fw["record_chart_price"](47885, 0)
+        fw["last_displayed_btc_price"] = "47885"
+        fw["last_displayed_block_height"] = 940000
+        fw["fear_greed_value"] = 25
+        fw["mempool_fees"] = (4, 8, 15)
+        fw["difficulty_data"] = (65.0, 2.1, 700, 4.8)
+        fw["hashrate_data"] = (980.5, 145.1, (950.0, 980.5))
+        fw["lightning_data"] = (3754, 16230, 32518)
+        fw["us_debt_data"] = (40.81e12, 38.4e12, 28.95e12)
+
+        # Dashboard started at t=0; blocking ticker scroll finishes at t=42s
+        # (past DASHBOARD_MIN_SHOW_FOR=40s). Must hold for a full 30s post-scroll!
+        fw["display_mode"] = "dashboard"
+        fw["display_mode_started"] = 0
+        fw["last_ticker_finished"] = 42
+        hold = fw["DASHBOARD_POST_TICKER_HOLD"]
+        self.assertEqual(hold, 30)
+
+        fw["update_display_mode"](42.1)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        fw["update_display_mode"](42 + hold - 0.1)
+        self.assertEqual(fw["display_mode"], "dashboard")
+
+        # Once post-scroll hold expires, smoothly advances to 24h chart
+        fw["update_display_mode"](42 + hold)
+        self.assertEqual(fw["display_mode"], "24h chart")
+
+        # A stale last_ticker_finished from a previous dashboard visit does NOT hold a new visit
+        fw["display_mode"] = "dashboard"
+        fw["display_mode_started"] = 200
+        fw["last_ticker_finished"] = 42
+        fw["update_display_mode"](200 + fw["DASHBOARD_MIN_SHOW_FOR"])
+        self.assertEqual(fw["display_mode"], "24h chart")
+
+        # Urgent ATH interrupt still breaks through during an active post-ticker hold
+        fw["display_mode"] = "dashboard"
+        fw["display_mode_started"] = 300
+        fw["last_ticker_finished"] = 340
+        fw["btc_ath_usd"] = 126080
+        fw["record_btc_ath_price"](127500, 345)
+        fw["time"].monotonic = lambda: 345
+        fw["update_display_mode"](345)
+        self.assertEqual(fw["display_mode"], "all time high")
 
 
 if __name__ == "__main__":

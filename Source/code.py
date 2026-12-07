@@ -135,8 +135,10 @@ TICKER_SYNC_WITH_SCREENS = True
 TICKER_SYNC_MIN_CHART_BUCKETS = 40  # ~20h of 30-min buckets before overriding 24h Chg
 
 # Minimum seconds to stay on the main dashboard each cycle when many feature
-# screens are enabled (keeps the live price, clock, and scrolling ticker visible).
+# screens are enabled, plus a calm post-scroll dwell so the display never cuts
+# away the instant a blocking ticker scroll finishes.
 DASHBOARD_MIN_SHOW_FOR = 40
+DASHBOARD_POST_TICKER_HOLD = 30
 
 # ------------------------- Macro & Sound-Money Screens ------------------------
 US_DEBT_ENABLED = True
@@ -628,6 +630,7 @@ network_stats_palette = None
 network_stats_grid = None
 display_mode = "dashboard"
 display_mode_started = time.monotonic()
+last_ticker_finished = None
 price_chart_open = array("I", [0] * PRICE_CHART_BUCKET_COUNT)
 price_chart_high = array("I", [0] * PRICE_CHART_BUCKET_COUNT)
 price_chart_low = array("I", [0] * PRICE_CHART_BUCKET_COUNT)
@@ -4255,7 +4258,12 @@ def update_display_mode(current_time):
         if display_mode == "all time high":
             display_mode_started = current_time
     elif display_mode == "dashboard":
-        if elapsed >= dashboard_duration:
+        ticker_hold_active = (
+            last_ticker_finished is not None
+            and last_ticker_finished >= display_mode_started
+            and (current_time - last_ticker_finished) < DASHBOARD_POST_TICKER_HOLD
+        )
+        if elapsed >= dashboard_duration and not ticker_hold_active:
             for mode_name, ready, _ in feature_schedule:
                 if ready:
                     next_mode = mode_name
@@ -4565,12 +4573,14 @@ while True:
                 ticker_message = None
             # Scroll the ticker text (blocking call)
             matrixportal.scroll_text(conf_display_ticker_speed)
-            last_ticker_update = current_time
+            ticker_finished_time = time.monotonic()
+            last_ticker_update = ticker_finished_time
+            last_ticker_finished = ticker_finished_time
 
             # **Re-display the time after scrolling**
             if conf_display_enable_clock:
                 update_time_display(force=True)
-                last_time_update = current_time  # Reset time update timer
+                last_time_update = ticker_finished_time  # Reset time update timer
     if conf_display_enable_clock and display_mode == "dashboard":
         # If we've just re‐enabled (current_time_display was cleared),
         # or 5 seconds have passed, redraw the clock:
