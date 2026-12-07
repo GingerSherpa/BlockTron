@@ -1040,6 +1040,49 @@ class BitcoinHistoryTests(unittest.TestCase):
             fw["render_btc_history_screen"](event)
             self.assertGreater(len(fw["network_stats_bitmap"].pixels), 50)
 
+    def test_dollar_glyphs_in_lean_fonts_and_history_spacing(self):
+        fw = self.firmware
+        # 4x6-lean.bdf: crisp 3x7 S-with-stems glyph (DWIDTH 4, dy=-1)
+        g4 = fw["chart_loading_font"].get_glyph(ord("$"))
+        self.assertEqual((g4.width, g4.height, g4.dx, g4.dy, g4.shift_x), (3, 7, 0, -1, 4))
+        rows4 = [
+            "".join("#" if g4.bitmap[c, r] else "." for c in range(g4.width))
+            for r in range(g4.height)
+        ]
+        self.assertEqual(rows4, [".#.", ".##", "#..", ".#.", "..#", "##.", ".#."])
+
+        # 5x8-lean.bdf: classic 5x7 '$' with top/bottom S hooks and 1px right advance (DWIDTH 6)
+        g5 = fw["chart_header_font"].get_glyph(ord("$"))
+        self.assertEqual((g5.width, g5.height, g5.dx, g5.dy, g5.shift_x), (5, 7, 0, 0, 6))
+        rows5 = [
+            "".join("#" if g5.bitmap[c, r] else "." for c in range(g5.width))
+            for r in range(g5.height)
+        ]
+        self.assertEqual(rows5, ["..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#.."])
+
+        # Both lean fonts preload '$' in Source/code.py
+        preload_lines = {
+            line.strip()
+            for line in CODE_PATH.read_text().splitlines()
+            if ".load_glyphs(" in line
+        }
+        loading_line = next(l for l in preload_lines if l.startswith("chart_loading_font.load_glyphs("))
+        header_line = next(l for l in preload_lines if l.startswith("chart_header_font.load_glyphs("))
+        self.assertIn("$", loading_line)
+        self.assertIn("$", header_line)
+
+        # Bitcoin History screens with '$' keep 1px dark rows above & below '$' stems with detail at y=25
+        for key in ((2, 9), (12, 4)):
+            fw["render_btc_history_screen"](fw["BTC_HISTORY_EVENTS"][key])
+            pixels = fw["network_stats_bitmap"].pixels
+            white_max_y = max(y for (x, y), c in pixels.items() if x >= 20 and c == fw["STATS_WHITE"])
+            amber_min_y = min(y for (x, y), c in pixels.items() if x >= 20 and c == fw["STATS_AMBER"])
+            amber_max_y = max(y for (x, y), c in pixels.items() if x >= 20 and c == fw["STATS_AMBER"])
+            cyan_min_y = min(y for (x, y), c in pixels.items() if x >= 20 and y >= 10 and c == fw["STATS_CYAN"])
+            self.assertGreaterEqual(amber_min_y - white_max_y, 2)
+            self.assertGreaterEqual(cyan_min_y - amber_max_y, 2)
+            self.assertEqual(cyan_min_y, 25)
+
     def test_cloud_settings_accepts_btc_history_toggle(self):
         function = next(
             node for node in TREE.body

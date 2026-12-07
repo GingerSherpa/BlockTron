@@ -932,9 +932,9 @@ def setup_network_stats_display():
 
 
 chart_loading_font = bitmap_font.load_font(FEAR_GREED_FONT)
-chart_loading_font.load_glyphs("0123456789 +-.,/%~ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+chart_loading_font.load_glyphs("0123456789 +-.,/%~$ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 chart_header_font = bitmap_font.load_font("/fonts/5x8-lean.bdf")
-chart_header_font.load_glyphs("0123456789+-.%K,")
+chart_header_font.load_glyphs("0123456789+-.%$K,")
 price_chart_bitmap = displayio.Bitmap(64, 32, 9)
 price_chart_palette = displayio.Palette(9)
 _update_price_chart_palette(active_dim_level)
@@ -2230,6 +2230,9 @@ def render_btc_history_screen(event):
         network_stats_bitmap, l1_font, title_line1, text_x, 10, STATS_WHITE, tight=True
     )
     l2_y = 18 if l1_font is chart_header_font else 17
+    _, l2_top = _measure_bitmap_text(chart_loading_font, title_line2, tight=True)
+    if l2_top < -5:
+        l2_y = max(16, l2_y + (l2_top + 5))
     _draw_bitmap_text(
         network_stats_bitmap, chart_loading_font, title_line2, text_x, l2_y, STATS_AMBER, tight=True
     )
