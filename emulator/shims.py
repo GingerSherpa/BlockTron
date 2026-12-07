@@ -187,7 +187,12 @@ def draw_text(
             continue
         glyph_y = int(top) + (-glyph.height - glyph.dy - text_top)
         x_offset = 0 if tight else glyph.dx
+        # 4x6-lean.bdf defines '+' as a tall 3x5 cross; trim its top/bottom rows
+        # so '+' renders as a square 3x3 glyph matching firmware _draw_bitmap_text.
+        trim_tall_plus = character == "+" and glyph.width == 3 and glyph.height == 5
         for row in range(glyph.height):
+            if trim_tall_plus and (row == 0 or row == 4):
+                continue
             for column in range(glyph.width):
                 if glyph.bitmap[column, row]:
                     px = cursor + x_offset + column

@@ -154,6 +154,25 @@ class DisplayShimTests(unittest.TestCase):
         self.assertIn(0xFFFFFF, rgb)
         self.assertIn(0xFF7A00, rgb)
 
+    def test_draw_text_renders_4x6_plus_as_square(self) -> None:
+        font = BDFFont(parse_bdf(CODE_PATH.parent / "fonts" / "4x6-lean.bdf"))
+        bmp = Bitmap(64, 32, 4)
+        draw_text(bmp, font, "+-", 4, 10, 1, tight=True)
+        plus_coords = {
+            (x - 4, y - 10)
+            for y in range(10, 15)
+            for x in range(4, 7)
+            if bmp[x, y] == 1
+        }
+        minus_rows = {
+            y - 10
+            for y in range(10, 15)
+            for x in range(8, 11)
+            if bmp[x, y] == 1
+        }
+        self.assertEqual(plus_coords, {(1, 1), (0, 2), (1, 2), (2, 2), (1, 3)})
+        self.assertEqual(minus_rows, {2})
+
 
 class DisplayConfigTests(unittest.TestCase):
     def test_builds_browser_config_without_secrets(self) -> None:
