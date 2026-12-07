@@ -129,6 +129,11 @@ ATH_COINGECKO_API_URL = (
 )
 ATH_COINPAPRIKA_API_URL = "https://api.coinpaprika.com/v1/tickers/btc-bitcoin"
 
+# Reconcile server ticker segments (FGI, Fast Fee, Diff Adj, Hash, Diff, ATH, 24h Chg)
+# with the device's live screen data so the scroll always agrees with the screens.
+TICKER_SYNC_WITH_SCREENS = True
+TICKER_SYNC_MIN_CHART_BUCKETS = 40  # ~20h of 30-min buckets before overriding 24h Chg
+
 STATS_PROGRESS_BAR_TICKS = False  # Set True to show 25%/50%/75% tick marks inside progress bars
 
 STATS_COLORS = (
@@ -1613,6 +1618,91 @@ def fetch_ticker_data():
             pass
 
     return None
+
+
+def _format_fgi_title_label(value):
+    """Return title-cased Fear & Greed classification matching the gauge zones."""
+    zone_label = FEAR_GREED_ZONES[_fear_greed_zone_index(value)][1]
+    return " ".join(
+        word[0] + word[1:].lower() for word in zone_label.split() if word
+    )
+
+
+def _parse_displayed_price_float(value):
+    """Parse last_displayed_btc_price (int/float/formatted string) into a positive float."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, str):
+        cleaned = value.strip().replace("$", "").replace(",", "")
+        if not cleaned:
+            return None
+        value = cleaned
+    try:
+        parsed = float(value)
+    except (ValueError, TypeError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def reconcile_ticker_message(raw_ticker):
+    """Sync known pipe-delimited ticker segments with the device's live screen data.
+
+    Preserves segment order and leaves any unknown/custom server segments verbatim.
+    """
+    if not raw_ticker or not TICKER_SYNC_WITH_SCREENS:
+        return raw_ticker
+    if "|" not in raw_ticker:
+        return raw_ticker
+
+    updated = []
+    for raw_part in raw_ticker.split("|"):
+        part = raw_part.strip()
+        if not part:
+            continue
+        lower = part.lower()
+
+        if lower.startswith("fgi:") and fear_greed_value is not None:
+            val = max(0, min(100, int(round(fear_greed_value))))
+            part = "FGI: {} ({})".format(val, _format_fgi_title_label(val))
+        elif lower.startswith("fast fee:") and mempool_fees is not None:
+            fast_fee = int(mempool_fees[0])
+            unit = "sat/vB" if fast_fee == 1 else "sats/vB"
+            part = "Fast Fee: {} {}".format(fast_fee, unit)
+        elif lower.startswith("diff adj:") and difficulty_data is not None:
+            _, diff_change, remaining_blocks, _ = difficulty_data
+            part = "Diff Adj: {:+.1f}% in {} blocks".format(
+                diff_change, remaining_blocks
+            )
+        elif lower.startswith("hash:") and hashrate_data is not None:
+            curr_eh = hashrate_data[0]
+            if curr_eh >= 1000.0:
+                part = "Hash: {:.2f} ZH/s".format(curr_eh / 1000.0)
+            else:
+                part = "Hash: {:.0f} EH/s".format(curr_eh)
+        elif lower.startswith("diff:") and hashrate_data is not None and hashrate_data[1] > 0:
+            part = "Diff: {:.0f}T".format(hashrate_data[1])
+        elif lower.startswith("ath:") and btc_ath_usd and btc_ath_usd > 0:
+            live_price = _parse_displayed_price_float(last_displayed_btc_price)
+            if live_price is not None:
+                ath_int = int(round(btc_ath_usd))
+                if live_price >= ath_int:
+                    part = "ATH: {} (NEW ATH!)".format(int(round(live_price)))
+                else:
+                    drawdown_pct = ((live_price - ath_int) / ath_int) * 100.0
+                    part = "ATH: {} ({:+.0f}%)".format(ath_int, drawdown_pct)
+        elif (
+            lower.startswith("24h chg:")
+            and not PRICE_CHART_PHOTO_MODE
+            and price_chart_count >= TICKER_SYNC_MIN_CHART_BUCKETS
+        ):
+            first_price = price_chart_open[_chart_index(0)]
+            last_price = _chart_close(price_chart_count - 1)
+            if first_price > 0:
+                chg_pct = ((last_price - first_price) * 100.0) / first_price
+                part = "24h Chg: {:+.1f}%".format(chg_pct)
+
+        updated.append(part)
+    return " | ".join(updated) if updated else raw_ticker
 
 
 def update_time_display(force=False):
@@ -3368,7 +3458,7 @@ while True:
             # Fetch and set the ticker message
             new_ticker_message = fetch_ticker_data()
             if new_ticker_message:
-                ticker_message = new_ticker_message
+                ticker_message = reconcile_ticker_message(new_ticker_message)
                 # **Clear the time display before scrolling the ticker**
                 matrixportal.set_text("", TIME_TEXT_INDEX)
 

@@ -41,6 +41,8 @@ FUNCTIONS = {
     "_draw_chart_loading_notice", "_render_price_chart",
     "_parse_chart_price", "_parse_chart_bucket", "seed_chart_history",
     "fetch_chart_history", "maybe_backfill_chart_history",
+    "_format_fgi_title_label", "_parse_displayed_price_float",
+    "reconcile_ticker_message",
 }
 STATE_NAMES = {
     "GLOBAL_DIM_LEVEL", "active_dim_level", "last_night_dim_check",
@@ -50,9 +52,10 @@ STATE_NAMES = {
     "STATUS_PIXEL_COLOR", "TICKER_COLOR", "TIME_COLOR",
     "DASHBOARD_TEXT_COLORS",
     "GAUGE_WHITE_INDEX", "GAUGE_LABEL_INDEX",
+    "TICKER_SYNC_WITH_SCREENS", "TICKER_SYNC_MIN_CHART_BUCKETS",
     "display_mode", "display_mode_started", "chart_visible",
     "fear_greed_visible", "fear_greed_value", "last_fear_greed_fetch",
-    "last_displayed_block_height",
+    "last_displayed_btc_price", "last_displayed_block_height",
     "mempool_fees", "last_mempool_fetch",
     "difficulty_data", "last_difficulty_fetch",
     "hashrate_data", "last_hashrate_fetch",
@@ -1458,6 +1461,79 @@ class AllTimeHighTests(unittest.TestCase):
         fw["ath_celebration_price"] = None
         fw["ATH_PREVIEW_PRICE"] = 135000
         self.assertEqual(fw["_active_ath_price"](100), 135000)
+
+
+class TickerScreenSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace()
+
+    def test_reconciles_all_known_segments_with_live_screen_data(self):
+        fw = self.firmware
+        raw = (
+            "24h Chg: 1% | ATH: 126080  (-26%) | Hash: 21 EH/s | "
+            "Diff: 145T | Diff Adj: -6.47% in 597 blocks | "
+            "Fast Fee: 6 sats/vB | FGI: 6 (Extreme Fear)"
+        )
+        fw["fear_greed_value"] = 3
+        fw["mempool_fees"] = (7, 5, 4)
+        fw["difficulty_data"] = (70.4, -6.48, 597, 4.4)
+        fw["hashrate_data"] = (984.7, 145.09, (956.0, 984.7))
+        fw["btc_ath_usd"] = 126080
+        fw["last_displayed_btc_price"] = "48068"
+        # Populate 48 half-hour buckets representing +3.7% 24h move
+        for idx in range(48):
+            price = 46350 if idx == 0 else (48068 if idx == 47 else 47200)
+            fw["record_chart_price"](price, idx * 1800)
+
+        reconciled = fw["reconcile_ticker_message"](raw)
+        self.assertEqual(
+            reconciled,
+            "24h Chg: +3.7% | ATH: 126080 (-62%) | Hash: 985 EH/s | "
+            "Diff: 145T | Diff Adj: -6.5% in 597 blocks | "
+            "Fast Fee: 7 sats/vB | FGI: 3 (Extreme Fear)",
+        )
+
+    def test_preserves_server_values_when_screen_data_missing_or_partial_chart(self):
+        fw = self.firmware
+        raw = (
+            "24h Chg: 1% | ATH: 126080  (-26%) | Hash: 21 EH/s | "
+            "Custom Note | FGI: 6 (Extreme Fear)"
+        )
+        # Only 5 chart buckets (< 40 minimum): should keep server 24h Chg intact
+        for idx in range(5):
+            fw["record_chart_price"](50000 + idx * 100, idx * 1800)
+        fw["fear_greed_value"] = 78
+        fw["hashrate_data"] = (1056.0, 150.2, (1000.0, 1056.0))
+        fw["mempool_fees"] = (1, 1, 1)
+
+        reconciled = fw["reconcile_ticker_message"](raw)
+        self.assertEqual(
+            reconciled,
+            "24h Chg: 1% | ATH: 126080  (-26%) | Hash: 1.06 ZH/s | "
+            "Custom Note | FGI: 78 (Extreme Greed)",
+        )
+
+        # Singular sat/vB and NEW ATH! formatting
+        fw["btc_ath_usd"] = 126080
+        fw["last_displayed_btc_price"] = "128500"
+        self.assertEqual(
+            fw["reconcile_ticker_message"]("ATH: 126080 (-1%) | Fast Fee: 9 sats/vB"),
+            "ATH: 128500 (NEW ATH!) | Fast Fee: 1 sat/vB",
+        )
+
+    def test_opt_out_flag_and_non_piped_custom_ticker(self):
+        fw = self.firmware
+        raw = "Hash: 21 EH/s | FGI: 6 (Extreme Fear)"
+        fw["fear_greed_value"] = 3
+        fw["hashrate_data"] = (985.0, 145.0, (985.0,))
+        fw["TICKER_SYNC_WITH_SCREENS"] = False
+        self.assertEqual(fw["reconcile_ticker_message"](raw), raw)
+
+        fw["TICKER_SYNC_WITH_SCREENS"] = True
+        self.assertEqual(
+            fw["reconcile_ticker_message"]("Happy Bitcoin Pizza Day!"),
+            "Happy Bitcoin Pizza Day!",
+        )
 
 
 if __name__ == "__main__":
