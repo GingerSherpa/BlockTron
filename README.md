@@ -130,6 +130,25 @@ scheduler (each has a dedicated `*_ENABLED` toggle and `*_SHOW_FOR` duration in
   HIGH"` celebration card in rotation for 24 hours showing the bold comma-less
   price (auto-scaling cleanly from 6-figure to 7-figure and compact `M` values).
   Set `ATH_PREVIEW_PRICE` to preview the screen on demand.
+- **Nostr Zap Counter & Live Zap Notifier** (`ZAP_ENABLED = True`): supply your
+  Nostr `npub` in `Source/settings.toml` (preferred):
+
+  ```toml
+  ZAP_OWNER_NPUB = "npub1..."
+  ```
+
+  You can also supply or update it via cloud settings (`conf_zap_owner_npub`,
+  `conf_display_zap_enabled`, `conf_display_zap_alert_enabled`,
+  `conf_zap_stats_range` in `"24h" | "7d" | "30d"`) or `ZAP_OWNER_NPUB` in
+  `Source/code.py`. When no `npub` is configured, the screen is skipped cleanly.
+  With a valid `npub`, the device polls [zap.observer](https://zap.observer)
+  (`/api/p/{npub}` and `/api/feed`, at most once per 90s with a 60s floor per
+  API guidance) to rotate a 64x32 Zap Counter screen (received sats, zap count,
+  and latest zap) and immediately interrupt into a framed
+  `NEW ZAP!` alert card whenever a fresh zap arrives (existing zaps are seeded
+  silently on boot). Set `ZAP_PHOTO_MODE = True` or
+  `ZAP_PREVIEW_ALERT = (2100, "CHESTER", "GM")` to preview either screen without a
+  live `npub`. Zap data provided by `zap.observer`.
 
 Run the firmware rotation and renderer tests with
 `python3 -m unittest discover -s emulator/tests -v`.
