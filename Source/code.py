@@ -1925,7 +1925,12 @@ def _draw_bitmap_text(bitmap, font, text, x, top, color_index, tight=False):
             continue
         glyph_y = top + (-glyph.height - glyph.dy - text_top)
         x_offset = 0 if tight else glyph.dx
+        # 4x6-lean.bdf defines '+' as a tall 3x5 cross; trim its top/bottom rows
+        # so '+' renders as a square 3x3 glyph aligned with '-' and 5x8-lean.bdf.
+        trim_tall_plus = character == "+" and glyph.width == 3 and glyph.height == 5
         for row in range(glyph.height):
+            if trim_tall_plus and (row == 0 or row == 4):
+                continue
             for column in range(glyph.width):
                 if glyph.bitmap[column, row]:
                     px = cursor + x_offset + column

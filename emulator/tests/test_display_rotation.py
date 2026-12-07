@@ -1297,6 +1297,31 @@ class NetworkModesTests(unittest.TestCase):
         fw["render_hashrate_screen"]((980.0, 145.0, (980.0,)))
         self.assertEqual(fw["network_stats_bitmap"].pixels[(61, 24)], fw["STATS_WHITE"])
 
+    def test_plus_symbol_is_square_in_hashrate_and_small_font(self):
+        fw = self.firmware
+        bm = fw["network_stats_bitmap"]
+        # Positive 30d delta (+8%) in Hashrate uses 4x6-lean.bdf at top=10
+        fw["render_hashrate_screen"]((850.0, 112.0, (800.0, 820.0, 840.0, 864.0)))
+        delta_w, _ = fw["_measure_bitmap_text"](fw["chart_loading_font"], "+8%", tight=True)
+        plus_x = 62 - delta_w
+        plus_coords = {
+            (x - plus_x, y - 10)
+            for (x, y), color in bm.pixels.items()
+            if plus_x <= x < plus_x + 3 and 10 <= y <= 14 and color == fw["STATS_GREEN"]
+        }
+        # Expect a 3x3 square centered at y=12 (rows 1..3), not the tall 3x5 glyph (rows 0..4)
+        self.assertEqual(
+            plus_coords,
+            {(1, 1), (0, 2), (1, 2), (2, 2), (1, 3)},
+        )
+        # Standalone '+' in 4x6-lean.bdf also renders as a 3x3 square centered with '-'
+        bm.fill(0)
+        fw["_draw_bitmap_text"](bm, fw["chart_loading_font"], "+-", 4, 10, fw["STATS_GREEN"], tight=True)
+        plus_only = {(x - 4, y - 10) for (x, y) in bm.pixels if 4 <= x < 7}
+        minus_rows = {y - 10 for (x, y) in bm.pixels if 8 <= x < 11}
+        self.assertEqual(plus_only, {(1, 1), (0, 2), (1, 2), (2, 2), (1, 3)})
+        self.assertEqual(minus_rows, {2})
+
     def test_lightning_parse_fetch_and_render(self):
         fw = self.firmware
         payload = {
