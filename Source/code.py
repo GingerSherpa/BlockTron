@@ -258,6 +258,46 @@ MACRO_ICONS = {
     ),
 }
 
+# ------------------------- Nostr Zap Counter & Notifier -----------------------
+# Supply your npub via ZAP_OWNER_NPUB in Source/settings.toml (preferred),
+# cloud settings (conf_zap_owner_npub), or ZAP_OWNER_NPUB below.
+# Zap figures come from https://zap.observer (polled >= 60s per API terms).
+ZAP_ENABLED = True
+ZAP_OWNER_NPUB = ""             # Optional fallback npub1... if not in settings.toml
+ZAP_STATS_RANGE = "24h"         # Rolling stats window: "24h", "7d", or "30d"
+ZAP_VALID_RANGES = ("24h", "7d", "30d")
+ZAP_SHOW_FOR = 15               # Seconds the Zap Counter stats screen stays on screen
+ZAP_POLL_INTERVAL = 90          # Seconds between zap.observer polls (min 60s enforced)
+ZAP_ALERT_ENABLED = True        # Immediately interrupt on newly received zaps
+ZAP_ALERT_DURATION = 12         # Seconds each live NEW ZAP alert stays on screen
+ZAP_FEED_LIMIT = 10             # Recent received zaps fetched per poll (memory-safe)
+ZAP_MAX_SEEN_IDS = 120          # Bounded dedupe window for seen zap receipt IDs
+ZAP_MAX_PENDING_ALERTS = 10     # Bounded queue for simultaneous incoming zap alerts
+ZAP_OBSERVER_BASE_URL = "https://zap.observer"
+ZAP_STATS_API_TEMPLATE = ZAP_OBSERVER_BASE_URL + "/api/p/{npub}?range={range}"
+ZAP_FEED_API_TEMPLATE = (
+    ZAP_OBSERVER_BASE_URL
+    + "/api/feed?npub={npub}&dir=received&range={range}&limit={limit}"
+)
+ZAP_BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+ZAP_PHOTO_MODE = False          # Set True to hold sample Zap Counter screen for photos
+ZAP_PHOTO_SAMPLE = (21450, 14, "24H", "SATOSHI", (2100, "CHESTER", "GM"))
+ZAP_PREVIEW_ALERT = None        # Optional (amount_sat, sender, comment), e.g. (2100, "CHESTER", "GM")
+ZAP_MINI_BOLT_ICON = (
+    "......Y.",
+    ".....YY.",
+    "....YY..",
+    "...YWY..",
+    "..YWY...",
+    ".YYYYYYY",
+    "YYYYYYY.",
+    "...YYY..",
+    "..YYY...",
+    "..YY....",
+    ".YY.....",
+    ".Y......",
+)
+
 STATS_PROGRESS_BAR_TICKS = False  # Set True to show 25%/50%/75% tick marks inside progress bars
 
 STATS_COLORS = (
@@ -269,6 +309,7 @@ STATS_COLORS = (
     0x38B6FF,  # 6: cyan
     0x666666,  # 7: dim gray
     0x2563FF,  # 8: US flag blue
+    0xA855F7,  # 9: Nostr purple
 )
 STATS_WHITE = 1
 STATS_ORANGE = 2
@@ -278,6 +319,7 @@ STATS_AMBER = 5
 STATS_CYAN = 6
 STATS_DIM = 7
 STATS_BLUE = 8
+STATS_PURPLE = 9
 
 # ------------------------- Bitcoin History ("On This Day") --------------------
 # On matching historic Bitcoin dates, announces the milestone once per cycle for
@@ -672,6 +714,14 @@ obituary_active = None
 obituary_shown_count = 0
 last_obituary_fetch = None
 obituary_ticker_last_x = None
+zap_owner_npub = ""
+zap_stats_data = None
+zap_last_received = None
+last_zap_fetch = None
+zap_seen_ids = []
+zap_seen_initialized = False
+zap_pending_alerts = []
+zap_active_alert = None
 network_stats_visible = False
 network_stats_render_key = None
 network_stats_bitmap = None
@@ -695,8 +745,11 @@ chart_visible = False
 api_current_base_url = "https://api.blocktron.io/api:2Pxae5kP/live_data_new"
 api_current_ticker_url = "https://api.blocktron.io/api:2Pxae5kP/live_data_ticker_new"
 api_current_settings_url = "https://api.blocktron.io/api:2Pxae5kP/device/get_settings/"
-# Optional 24h price history backfill endpoint (can also be set via cloud settings)
-api_chart_history_url = ""
+# Optional 24h price history backfill endpoint.
+# Set CHART_HISTORY_URL in settings.toml (or chartHistoryUrl in device_keys.json)
+# to override locally, or leave unset to accept api_chart_history_url from cloud settings.
+local_chart_history_url = (os.getenv("CHART_HISTORY_URL") or "").strip()
+api_chart_history_url = local_chart_history_url
 
 # Initialize device_id and api_key with default or empty values
 device_id = "UNKNOWN_DEVICE"
@@ -775,14 +828,85 @@ def timed_print(*args, **kwargs):
 
 sync_time()
 
+# ------------------------- Nostr npub Configuration ---------------------------
+def _is_valid_npub(npub):
+    """Return True if npub is a syntactically valid 63-char Bech32 npub1 string."""
+    if not isinstance(npub, str):
+        return False
+    candidate = npub.strip().lower()
+    if len(candidate) != 63 or not candidate.startswith("npub1"):
+        return False
+    for ch in candidate[5:]:
+        if ch not in ZAP_BECH32_CHARSET:
+            return False
+    return True
+
+
+def _reset_zap_state():
+    """Clear cached zap stats, dedupe history, and alerts (e.g. when npub changes)."""
+    global zap_stats_data, zap_last_received, last_zap_fetch
+    global zap_seen_initialized, zap_active_alert, network_stats_render_key
+    zap_stats_data = None
+    zap_last_received = None
+    last_zap_fetch = None
+    zap_seen_ids.clear()
+    zap_seen_initialized = False
+    zap_pending_alerts.clear()
+    zap_active_alert = None
+    if display_mode in ("zap stats", "zap alert"):
+        network_stats_render_key = None
+
+
+def _set_zap_owner_npub(candidate):
+    """Validate and apply a new owner npub; returns True when accepted."""
+    global zap_owner_npub
+    if not _is_valid_npub(candidate):
+        return False
+    normalized = candidate.strip().lower()
+    if normalized != zap_owner_npub:
+        zap_owner_npub = normalized
+        _reset_zap_state()
+        timed_print("Zap feed configured for npub ending", normalized[-8:])
+    return True
+
+
+def load_zap_owner_npub():
+    """Load owner npub from settings.toml ZAP_OWNER_NPUB, falling back to ZAP_OWNER_NPUB."""
+    global zap_owner_npub
+    env_npub = ""
+    try:
+        raw_env = os.getenv("ZAP_OWNER_NPUB", "")
+        if isinstance(raw_env, str):
+            env_npub = raw_env.strip()
+    except Exception:
+        env_npub = ""
+    raw_npub = env_npub if env_npub else ZAP_OWNER_NPUB
+    if not raw_npub:
+        zap_owner_npub = ""
+        return False
+    if _set_zap_owner_npub(raw_npub):
+        return True
+    timed_print("ZAP_OWNER_NPUB is malformed; zap counter disabled")
+    zap_owner_npub = ""
+    return False
+
+
 # ------------------------- Import Cloud Settings -----------------------------------
 def load_device_keys():
     global device_id, device_api_key, settings_url
+    global local_chart_history_url, api_chart_history_url
     try:
         with open(DEVICE_KEYS_FILE, "r") as f:
             data = json.load(f)
             device_id = data.get("deviceId", device_id)
             device_api_key = data.get("apiKey", device_api_key)
+            if not local_chart_history_url:
+                key_chart_url = data.get(
+                    "chartHistoryUrl", data.get("api_chart_history_url", "")
+                )
+                if isinstance(key_chart_url, str) and key_chart_url.strip():
+                    local_chart_history_url = key_chart_url.strip()
+                    api_chart_history_url = local_chart_history_url
             timed_print(f"Loaded device_id: {device_id}")
             timed_print(f"Loaded device_api_key: {device_api_key}")
     except Exception as e:
@@ -824,6 +948,10 @@ def fetch_cloud_settings():
     global SATS_USD_ENABLED
     global OBITUARY_ENABLED
     global OBITUARY_QUOTE_TICKER_ENABLED
+    global ZAP_ENABLED
+    global ZAP_ALERT_ENABLED
+    global ZAP_STATS_RANGE
+    global last_zap_fetch
 
     try:
         timed_print(f"Fetching settings from {settings_url}...")
@@ -899,7 +1027,9 @@ def fetch_cloud_settings():
             chart_history_url = settings_json.get(
                 "api_chart_history_url", api_chart_history_url
             )
-            if isinstance(chart_history_url, str):
+            if local_chart_history_url:
+                api_chart_history_url = local_chart_history_url
+            elif isinstance(chart_history_url, str):
                 api_chart_history_url = chart_history_url.strip()
             night_dim_enabled = settings_json.get(
                 "conf_display_night_dim_enabled", NIGHT_DIM_ENABLED
@@ -982,6 +1112,24 @@ def fetch_cloud_settings():
             if isinstance(obituary_quote_ticker_enabled, bool):
                 OBITUARY_QUOTE_TICKER_ENABLED = obituary_quote_ticker_enabled
 
+            zap_enabled = settings_json.get("conf_display_zap_enabled", ZAP_ENABLED)
+            if isinstance(zap_enabled, bool):
+                ZAP_ENABLED = zap_enabled
+            zap_alert_enabled = settings_json.get(
+                "conf_display_zap_alert_enabled", ZAP_ALERT_ENABLED
+            )
+            if isinstance(zap_alert_enabled, bool):
+                ZAP_ALERT_ENABLED = zap_alert_enabled
+            zap_range = settings_json.get("conf_zap_stats_range")
+            if isinstance(zap_range, str):
+                zap_range_norm = zap_range.strip().lower()
+                if zap_range_norm in ZAP_VALID_RANGES and zap_range_norm != ZAP_STATS_RANGE:
+                    ZAP_STATS_RANGE = zap_range_norm
+                    last_zap_fetch = None
+            cloud_npub = settings_json.get("conf_zap_owner_npub")
+            if isinstance(cloud_npub, str) and cloud_npub.strip():
+                _set_zap_owner_npub(cloud_npub)
+
             timed_print("Cloud settings have been updated.")
         else:
             timed_print(
@@ -1000,8 +1148,9 @@ def fetch_cloud_settings():
             pass
 
 
-# Load device keys and fetch initial cloud settings
+# Load device keys, owner npub, and fetch initial cloud settings
 load_device_keys()
+load_zap_owner_npub()
 fetch_cloud_settings()
 
 # ------------------------- Display Setup --------------------------------------
@@ -1182,11 +1331,11 @@ def setup_network_stats_display():
 
 
 chart_loading_font = bitmap_font.load_font(FEAR_GREED_FONT)
-chart_loading_font.load_glyphs("0123456789 +-.,/%~$ABCDEFGHIJKLMNOPQRSTUVWXYZ\"'!?:()#&;")
+chart_loading_font.load_glyphs("0123456789 +-.,/%~$ABCDEFGHIJKLMNOPQRSTUVWXYZ\"'!?:()#&;@_")
 chart_header_font = bitmap_font.load_font("/fonts/5x8-lean.bdf")
 chart_header_font.load_glyphs("0123456789+-.%$KBMT,")
 big_number_font = bitmap_font.load_font("/fonts/Arial-Bold-12.bdf")
-big_number_font.load_glyphs("0123456789.M")
+big_number_font.load_glyphs("0123456789.MK")
 price_chart_bitmap = displayio.Bitmap(64, 32, 9)
 price_chart_palette = displayio.Palette(9)
 _update_price_chart_palette(active_dim_level)
@@ -1215,6 +1364,7 @@ if (
     or SUPPLY_ENABLED
     or SATS_USD_ENABLED
     or OBITUARY_ENABLED
+    or ZAP_ENABLED
 ):
     setup_network_stats_display()
 
@@ -4785,6 +4935,587 @@ def step_obituary_ticker(current_time):
     return True
 
 
+ZAP_ASCII_FOLD_TABLE = (
+    ("ÀÁÂÃÄÅĀĂĄàáâãäåāăą", "A"),
+    ("Ææ", "AE"),
+    ("ÇĆĈĊČçćĉċč", "C"),
+    ("ÐĎĐðďđ", "D"),
+    ("ÈÉÊËĒĔĖĘĚèéêëēĕėęě", "E"),
+    ("ĜĞĠĢĝğġģ", "G"),
+    ("ĤĦĥħ", "H"),
+    ("ÌÍÎÏĨĪĬĮİìíîïĩīĭįı", "I"),
+    ("Ĵĵ", "J"),
+    ("Ķķ", "K"),
+    ("ĹĻĽĿŁĺļľŀł", "L"),
+    ("ÑŃŅŇñńņň", "N"),
+    ("ÒÓÔÕÖØŌŎŐòóôõöøōŏő", "O"),
+    ("Œœ", "OE"),
+    ("ŔŖŘŕŗř", "R"),
+    ("ŚŜŞŠśŝşš", "S"),
+    ("ßẞ", "SS"),
+    ("ŢŤŦţťŧ", "T"),
+    ("ÙÚÛÜŨŪŬŮŰŲùúûüũūŭůűų", "U"),
+    ("Ŵŵ", "W"),
+    ("ÝŸŶýÿŷ", "Y"),
+    ("ŹŻŽźżž", "Z"),
+    ("‘’‚‛", "'"),
+    ("“”„‟", '"'),
+    ("–—−‐‑", "-"),
+    ("·•\u00a0", " "),
+)
+
+
+def _fold_zap_char(ch):
+    """Map accented Latin/fullwidth/typographic chars to ASCII without unicodedata."""
+    code = ord(ch)
+    if 32 <= code <= 126:
+        return ch.upper()
+    if 0xFF01 <= code <= 0xFF5E:
+        return chr(code - 0xFEE0).upper()
+    for chars, replacement in ZAP_ASCII_FOLD_TABLE:
+        if ch in chars:
+            return replacement
+    return ""
+
+
+def _has_ascii_alnum(text):
+    """Return True if sanitized uppercase text contains at least one ASCII letter/digit."""
+    for ch in text:
+        if ("A" <= ch <= "Z") or ("0" <= ch <= "9"):
+            return True
+    return False
+
+
+def _sanitize_zap_label(text, max_chars=24):
+    """Fold Latin diacritics, strip unsupported non-ASCII, and normalize for BDF display."""
+    if text is None:
+        return ""
+    raw = str(text)
+    out = []
+    prev_space = True
+    for ch in raw:
+        mapped = _fold_zap_char(ch)
+        if not mapped:
+            continue
+        for out_ch in mapped:
+            if out_ch == " ":
+                if not prev_space:
+                    out.append(" ")
+                    prev_space = True
+            else:
+                out.append(out_ch)
+                prev_space = False
+    cleaned = "".join(out).strip()
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[:max_chars].strip()
+    return cleaned
+
+
+def _truncate_bitmap_text(font, text, max_width, tight=True, ellipsis=""):
+    """Trim text from the right until it fits within max_width pixels."""
+    if not text or max_width <= 0:
+        return ""
+    w, _ = _measure_ink_bounds(font, text, tight=tight)
+    if w <= max_width:
+        return text
+    if ellipsis:
+        trimmed = text[:-1].rstrip(" ._-")
+        while trimmed:
+            candidate = trimmed + ellipsis
+            w, _ = _measure_ink_bounds(font, candidate, tight=tight)
+            if w <= max_width:
+                return candidate
+            trimmed = trimmed[:-1].rstrip(" ._-")
+    trimmed = text[:-1].rstrip()
+    while trimmed:
+        w, _ = _measure_ink_bounds(font, trimmed, tight=tight)
+        if w <= max_width:
+            return trimmed
+        trimmed = trimmed[:-1].rstrip()
+    return ""
+
+
+def _resolve_zap_profile_name(pubkey, profiles, anonymous=False):
+    """Choose best ASCII display label for a Nostr pubkey from zap.observer profiles."""
+    if anonymous:
+        return "ANON"
+    profile = profiles.get(pubkey) if isinstance(profiles, dict) else None
+    if isinstance(profile, dict):
+        for field in ("display_name", "name", "nip05"):
+            raw = profile.get(field)
+            if not raw:
+                continue
+            candidate = str(raw).strip()
+            if field == "nip05" and "@" in candidate:
+                local_part, domain = candidate.split("@", 1)
+                candidate = domain if local_part in ("", "_") else local_part
+            cleaned = _sanitize_zap_label(candidate, max_chars=20)
+            if cleaned and _has_ascii_alnum(cleaned):
+                return cleaned
+    if isinstance(pubkey, str) and len(pubkey) >= 6:
+        return "NPUB.." + _sanitize_zap_label(pubkey[-5:], max_chars=5)
+    return "ANON"
+
+
+def _format_zap_sats(amount):
+    """Format sat amounts cleanly for 64x32 labels (exact up to 99999, then K/M)."""
+    sats = max(0, int(round(amount)))
+    if sats >= 10000000:
+        text = "{:.1f}".format(sats / 1000000.0).rstrip("0").rstrip(".")
+        return text + "M"
+    if sats >= 1000000:
+        text = "{:.2f}".format(sats / 1000000.0).rstrip("0").rstrip(".")
+        return text + "M"
+    if sats >= 100000:
+        text = "{:.1f}".format(sats / 1000.0).rstrip("0").rstrip(".")
+        return text + "K"
+    return str(sats)
+
+
+def _parse_zap_stats_payload(payload, range_key=None):
+    """Parse zap.observer /api/p/{npub} JSON into (sats, count, range_label, handle)."""
+    if not isinstance(payload, dict):
+        return None
+    received = payload.get("received")
+    if not isinstance(received, dict):
+        return None
+    raw_sats = received.get("sats")
+    raw_count = received.get("count")
+    if raw_sats is None or raw_count is None:
+        return None
+    if isinstance(raw_sats, bool) or isinstance(raw_count, bool):
+        return None
+    try:
+        sats = max(0, int(round(float(raw_sats))))
+        count = max(0, int(round(float(raw_count))))
+    except (ValueError, TypeError):
+        return None
+
+    owner_handle = ""
+    profile = payload.get("profile")
+    if isinstance(profile, dict):
+        for field in ("display_name", "name", "nip05"):
+            raw = profile.get(field)
+            if not raw:
+                continue
+            candidate = str(raw).strip()
+            if field == "nip05" and "@" in candidate:
+                local_part, domain = candidate.split("@", 1)
+                candidate = domain if local_part in ("", "_") else local_part
+            cleaned = _sanitize_zap_label(candidate, max_chars=12)
+            if cleaned and _has_ascii_alnum(cleaned):
+                owner_handle = cleaned
+                break
+
+    raw_range = payload.get("range")
+    if isinstance(raw_range, str) and raw_range.strip():
+        range_label = _sanitize_zap_label(raw_range, max_chars=6)
+    else:
+        range_label = _sanitize_zap_label(range_key or ZAP_STATS_RANGE, max_chars=6)
+    if not range_label:
+        range_label = "24H"
+    return (sats, count, range_label, owner_handle)
+
+
+def _parse_zap_feed_payload(payload):
+    """Parse zap.observer /api/feed JSON into [(id, amount_sat, sender, comment), ...]."""
+    if not isinstance(payload, dict):
+        return None
+    raw_zaps = payload.get("zaps")
+    if not isinstance(raw_zaps, list):
+        return None
+    profiles = payload.get("profiles")
+    if not isinstance(profiles, dict):
+        profiles = {}
+    parsed = []
+    for entry in raw_zaps:
+        if not isinstance(entry, dict):
+            continue
+        zap_id = entry.get("id")
+        if not isinstance(zap_id, str) or not zap_id.strip():
+            continue
+        raw_amount = entry.get("amount_sat")
+        if raw_amount is None or isinstance(raw_amount, bool):
+            continue
+        try:
+            amount_sat = int(round(float(raw_amount)))
+        except (ValueError, TypeError):
+            continue
+        if amount_sat <= 0:
+            continue
+        sender = _resolve_zap_profile_name(
+            entry.get("sender", ""),
+            profiles,
+            anonymous=bool(entry.get("anonymous")),
+        )
+        comment = _sanitize_zap_label(entry.get("comment", ""), max_chars=36)
+        parsed.append((zap_id.strip(), amount_sat, sender, comment))
+    return parsed
+
+
+def _fetch_zap_json(url, label):
+    """GET a zap.observer JSON endpoint (non-fatal)."""
+    response = None
+    try:
+        response = matrixportal.network.requests.get(url, timeout=10)
+        if response.status_code != 200:
+            timed_print(f"Zap ({label}) bad status:", response.status_code)
+            return None
+        return response.json()
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        timed_print(f"Zap ({label}) Err:", e)
+        return None
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+
+
+def fetch_zap_stats_and_feed(npub, stats_range=None):
+    """Fetch profile totals and recent received zaps from zap.observer."""
+    if not _is_valid_npub(npub):
+        return (None, None)
+    clean_npub = npub.strip().lower()
+    range_param = (stats_range or ZAP_STATS_RANGE or "24h").strip().lower()
+    if range_param not in ZAP_VALID_RANGES:
+        range_param = "24h"
+    stats_url = ZAP_STATS_API_TEMPLATE.format(npub=clean_npub, range=range_param)
+    feed_url = ZAP_FEED_API_TEMPLATE.format(
+        npub=clean_npub, range=range_param, limit=max(1, int(ZAP_FEED_LIMIT))
+    )
+    stats_raw = _fetch_zap_json(stats_url, "stats")
+    feed_raw = _fetch_zap_json(feed_url, "feed")
+    parsed_stats = (
+        _parse_zap_stats_payload(stats_raw, range_key=range_param)
+        if stats_raw is not None
+        else None
+    )
+    parsed_feed = (
+        _parse_zap_feed_payload(feed_raw) if feed_raw is not None else None
+    )
+    return (parsed_stats, parsed_feed)
+
+
+def record_zap_poll_result(parsed_stats, parsed_feed):
+    """Update cached zap stats, seed/dedupe seen IDs, and queue fresh zap alerts."""
+    global zap_stats_data, zap_last_received, zap_seen_initialized
+    global network_stats_render_key
+
+    new_alerts = []
+    if parsed_feed is not None:
+        if parsed_feed:
+            _, latest_amt, latest_sender, latest_comment = parsed_feed[0]
+            zap_last_received = (latest_amt, latest_sender, latest_comment)
+        else:
+            zap_last_received = None
+
+        if not zap_seen_initialized:
+            for zap_id, _, _, _ in reversed(parsed_feed):
+                if zap_id not in zap_seen_ids:
+                    zap_seen_ids.append(zap_id)
+            while len(zap_seen_ids) > ZAP_MAX_SEEN_IDS:
+                zap_seen_ids.pop(0)
+            zap_seen_initialized = True
+        else:
+            fresh = [
+                item for item in parsed_feed if item[0] not in zap_seen_ids
+            ]
+            for zap_id, amount_sat, sender, comment in reversed(fresh):
+                zap_seen_ids.append(zap_id)
+                alert = (amount_sat, sender, comment)
+                new_alerts.append(alert)
+                if ZAP_ALERT_ENABLED:
+                    zap_pending_alerts.append(alert)
+                    while len(zap_pending_alerts) > ZAP_MAX_PENDING_ALERTS:
+                        zap_pending_alerts.pop(0)
+                timed_print(
+                    "NEW ZAP: +{} sats from {}".format(amount_sat, sender)
+                    + (" - " + comment if comment else "")
+                )
+            while len(zap_seen_ids) > ZAP_MAX_SEEN_IDS:
+                zap_seen_ids.pop(0)
+
+    updated_stats = None
+    if parsed_stats is not None:
+        sats, count, range_label, owner_handle = parsed_stats
+        updated_stats = (sats, count, range_label, owner_handle, zap_last_received)
+    elif zap_stats_data is not None and parsed_feed is not None:
+        sats, count, range_label, owner_handle, _ = zap_stats_data
+        updated_stats = (sats, count, range_label, owner_handle, zap_last_received)
+
+    if updated_stats is not None and updated_stats != zap_stats_data:
+        zap_stats_data = updated_stats
+        timed_print(
+            "Zaps ({}): {} sats / {} zaps".format(
+                updated_stats[2], updated_stats[0], updated_stats[1]
+            )
+        )
+        if display_mode == "zap stats":
+            network_stats_render_key = None
+            render_network_stats("zap stats")
+    return new_alerts
+
+
+def update_zap_stats(current_time):
+    """Poll zap.observer independently of display rotation (>= 60s cadence)."""
+    global last_zap_fetch
+    if not ZAP_ENABLED or not zap_owner_npub:
+        return
+    poll_interval = max(int(ZAP_POLL_INTERVAL), 60)
+    if (
+        last_zap_fetch is None
+        or current_time - last_zap_fetch >= poll_interval
+    ):
+        parsed_stats, parsed_feed = fetch_zap_stats_and_feed(
+            zap_owner_npub, ZAP_STATS_RANGE
+        )
+        last_zap_fetch = current_time
+        if parsed_stats is not None or parsed_feed is not None:
+            record_zap_poll_result(parsed_stats, parsed_feed)
+
+
+def _active_zap_stats():
+    """Return zap stats tuple to render on the Zap Counter screen, or None."""
+    if not ZAP_ENABLED:
+        return None
+    if ZAP_PHOTO_MODE:
+        return ZAP_PHOTO_SAMPLE
+    if zap_owner_npub and zap_stats_data is not None:
+        return zap_stats_data
+    return None
+
+
+def _active_zap_alert():
+    """Return active/preview (amount_sat, sender, comment) tuple, or None."""
+    if not ZAP_ENABLED:
+        return None
+    if ZAP_PREVIEW_ALERT is not None:
+        try:
+            amt = max(1, int(round(float(ZAP_PREVIEW_ALERT[0]))))
+            sender = _sanitize_zap_label(ZAP_PREVIEW_ALERT[1], max_chars=20) or "ANON"
+            comment = (
+                _sanitize_zap_label(ZAP_PREVIEW_ALERT[2], max_chars=36)
+                if len(ZAP_PREVIEW_ALERT) > 2
+                else ""
+            )
+            return (amt, sender, comment)
+        except (ValueError, TypeError, IndexError):
+            return None
+    if ZAP_ALERT_ENABLED and zap_active_alert is not None:
+        return zap_active_alert
+    return None
+
+
+def _measure_ink_bounds(font, text, tight=True):
+    """Return (ink_width, min_x) of actually lit pixels for exact centering."""
+    min_x = 999
+    max_x = -1
+    cursor = 0
+    for character in text:
+        glyph = font.get_glyph(ord(character))
+        if glyph is None:
+            continue
+        x_offset = 0 if tight else glyph.dx
+        for row in range(glyph.height):
+            for column in range(glyph.width):
+                if glyph.bitmap[column, row]:
+                    px = cursor + x_offset + column
+                    if px < min_x:
+                        min_x = px
+                    if px > max_x:
+                        max_x = px
+        if tight:
+            cursor += 2 if character == " " else glyph.width + 1
+        else:
+            cursor += max(glyph.shift_x, glyph.dx + glyph.width + 1)
+    if max_x < min_x:
+        return 0, 0
+    return max_x - min_x + 1, min_x
+
+
+def _draw_zap_icon(bitmap, rows, origin_x, origin_y):
+    """Draw a compact pixel-art sprite using BTC_HISTORY_ICON_COLORS."""
+    for row_idx, row_pixels in enumerate(rows):
+        py = origin_y + row_idx
+        if not (0 <= py < 32):
+            continue
+        for col_idx, pixel_ch in enumerate(row_pixels):
+            color_idx = BTC_HISTORY_ICON_COLORS.get(pixel_ch, 0)
+            if color_idx:
+                px = origin_x + col_idx
+                if 0 <= px < 64:
+                    bitmap[px, py] = color_idx
+
+
+def render_zap_stats_screen(stats_data):
+    """Render Nostr Zap Counter: totals, zap count, and latest zap."""
+    if network_stats_bitmap is None or stats_data is None:
+        return
+    network_stats_bitmap.fill(0)
+    sats, count, range_label, _owner_handle, last_zap = stats_data
+
+    # Top bar (y=1..5): ZAPS (purple) on left, range badge (amber) on right
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "ZAPS", 2, 1, STATS_PURPLE, tight=True
+    )
+    rng_text = _sanitize_zap_label(range_label or "24H", max_chars=5) or "24H"
+    rng_w, _ = _measure_ink_bounds(chart_loading_font, rng_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        rng_text,
+        62 - rng_w,
+        1,
+        STATS_AMBER,
+        tight=True,
+    )
+
+    # Middle block (y=9..22): bolt + stacked sats/count, centered horizontally as a unit
+    sats_text = _format_zap_sats(sats)
+    sats_w, _ = _measure_ink_bounds(chart_header_font, sats_text, tight=True)
+    count_int = max(0, int(count))
+    if count_int == 1:
+        count_text = "1 ZAP"
+    else:
+        count_text = "{} ZAPS".format(_format_compact_count(count_int))
+    count_text = _truncate_bitmap_text(chart_loading_font, count_text, 44, tight=True)
+    count_w, _ = _measure_ink_bounds(chart_loading_font, count_text, tight=True)
+
+    bolt_ink_w = 10  # "bolt" sprite ink spans columns 2..11 inside its 14px frame
+    mid_gap = 4
+    text_block_w = max(sats_w, count_w)
+    mid_total_w = bolt_ink_w + mid_gap + text_block_w
+    block_x = max(2, (64 - mid_total_w) // 2)
+    _draw_pixel_icon(network_stats_bitmap, "bolt", block_x - 2, 9)
+
+    text_x = block_x + bolt_ink_w + mid_gap
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_header_font, sats_text, text_x, 10, STATS_WHITE, tight=True
+    )
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, count_text, text_x, 18, STATS_CYAN, tight=True
+    )
+
+    # Bottom row (y=26..30): centered latest zap (amount + sender) or zap.observer attribution
+    if last_zap is not None:
+        last_amt, last_sender, _ = last_zap
+        amt_text = _format_zap_sats(last_amt)
+        amt_w, _ = _measure_ink_bounds(chart_loading_font, amt_text, tight=True)
+        sender_gap = 3
+        sender_text = ""
+        sender_w = 0
+        sender_avail = 60 - amt_w - sender_gap
+        if sender_avail >= 4 and last_sender:
+            sender_text = _truncate_bitmap_text(
+                chart_loading_font, last_sender, sender_avail, tight=True, ellipsis="..."
+            )
+            if sender_text:
+                sender_w, _ = _measure_ink_bounds(chart_loading_font, sender_text, tight=True)
+        row_w = amt_w + (sender_gap + sender_w if sender_text else 0)
+        row_x = max(2, (64 - row_w) // 2)
+        _draw_bitmap_text(
+            network_stats_bitmap, chart_loading_font, amt_text, row_x, 26, STATS_GREEN, tight=True
+        )
+        if sender_text:
+            _draw_bitmap_text(
+                network_stats_bitmap,
+                chart_loading_font,
+                sender_text,
+                row_x + amt_w + sender_gap,
+                26,
+                STATS_WHITE,
+                tight=True,
+            )
+    else:
+        attr = "ZAP.OBSERVER"
+        attr_w, attr_min = _measure_ink_bounds(chart_loading_font, attr, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            attr,
+            max(2, (64 - attr_w) // 2 - attr_min),
+            26,
+            STATS_DIM,
+            tight=True,
+        )
+
+
+def render_zap_alert_screen(alert_data):
+    """Render celebratory live NEW ZAP! interrupt card with bolt, amount, and sender."""
+    if network_stats_bitmap is None or alert_data is None:
+        return
+    network_stats_bitmap.fill(0)
+    amount_sat, sender, _ = alert_data
+
+    # Top (y=0) and bottom (y=31) Nostr purple borders with amber corner accents
+    for col in range(2, 62):
+        border_color = STATS_AMBER if (col < 5 or col > 58) else STATS_PURPLE
+        network_stats_bitmap[col, 0] = border_color
+        network_stats_bitmap[col, 31] = border_color
+
+    # Title (y=2..6), centered on exact drawn ink
+    title = "NEW ZAP!"
+    title_w, title_min = _measure_ink_bounds(chart_loading_font, title, tight=False)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        title,
+        max(1, (64 - title_w) // 2 - title_min),
+        2,
+        STATS_AMBER,
+        tight=False,
+    )
+
+    # Hero row (y=10..21): sharp lightning bolt + bold amount, centered on exact ink
+    amt_str = _format_zap_sats(amount_sat)
+    hero_font = big_number_font if big_number_font is not None else chart_header_font
+    amt_w, amt_min = _measure_ink_bounds(hero_font, amt_str, tight=True)
+    bolt_w = len(ZAP_MINI_BOLT_ICON[0])
+    bolt_gap = 3 if (bolt_w + 3 + amt_w <= 60) else 2
+    use_big_bolt = (hero_font is big_number_font) and (bolt_w + bolt_gap + amt_w <= 60)
+    if not use_big_bolt:
+        hero_font = chart_header_font
+        amt_w, amt_min = _measure_ink_bounds(hero_font, amt_str, tight=True)
+        bolt_gap = 2
+        total_w = amt_w
+        hero_x = max(2, (64 - total_w) // 2 - amt_min)
+        _draw_bitmap_text(
+            network_stats_bitmap, hero_font, amt_str, hero_x, 13, STATS_WHITE, tight=True
+        )
+    else:
+        total_w = bolt_w + bolt_gap + amt_w
+        hero_x = max(2, (64 - total_w) // 2)
+        _draw_zap_icon(network_stats_bitmap, ZAP_MINI_BOLT_ICON, hero_x, 10)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            hero_font,
+            amt_str,
+            hero_x + bolt_w + bolt_gap - amt_min,
+            10,
+            STATS_WHITE,
+            tight=True,
+        )
+
+    # Bottom sender line (y=25..29, symmetric 1px above bottom border & 3px below hero)
+    clean_sender = _sanitize_zap_label(sender or "ANON", max_chars=24) or "ANON"
+    sender_line = _truncate_bitmap_text(
+        chart_loading_font, clean_sender, 60, tight=True, ellipsis="..."
+    )
+    if sender_line:
+        sender_w, sender_min = _measure_ink_bounds(chart_loading_font, sender_line, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            sender_line,
+            max(2, (64 - sender_w) // 2 - sender_min),
+            25,
+            STATS_CYAN,
+            tight=True,
+        )
+
+
 def render_network_stats(mode):
     """Render the active network-stats screen into the shared bitmap when changed."""
     global network_stats_render_key
@@ -4803,6 +5534,12 @@ def render_network_stats(mode):
         render_key = ("hashrate", hashrate_data)
     elif mode == "lightning":
         render_key = ("lightning", lightning_data)
+    elif mode == "zap stats":
+        active_zaps = _active_zap_stats()
+        render_key = ("zap stats", active_zaps)
+    elif mode == "zap alert":
+        active_alert = _active_zap_alert()
+        render_key = ("zap alert", active_alert)
     elif mode == "all time high":
         ath_price = _active_ath_price(time.monotonic())
         render_key = ("all time high", ath_price)
@@ -4866,6 +5603,10 @@ def render_network_stats(mode):
         render_hashrate_screen(hashrate_data)
     elif mode == "lightning":
         render_lightning_screen(lightning_data)
+    elif mode == "zap stats":
+        render_zap_stats_screen(active_zaps)
+    elif mode == "zap alert":
+        render_zap_alert_screen(active_alert)
     elif mode == "all time high":
         render_ath_screen(ath_price)
     elif mode == "us debt":
@@ -4892,6 +5633,7 @@ def update_display_mode(current_time):
     global display_mode, display_mode_started, fear_greed_visible, chart_visible
     global network_stats_visible, ath_pending_interrupt, btc_gold_history_cycle_idx
     global obituary_shown_count
+    global zap_active_alert, network_stats_render_key
 
     gauge_ready = FEAR_GREED_ENABLED and fear_greed_value is not None
     chart_ready = conf_display_chart_enabled and (
@@ -4909,6 +5651,11 @@ def update_display_mode(current_time):
     block_1m_ready = _block_1m_state(last_displayed_block_height) is not None
     hashrate_ready = HASHRATE_ENABLED and hashrate_data is not None
     lightning_ready = LIGHTNING_ENABLED and lightning_data is not None
+    zap_stats_ready = _active_zap_stats() is not None
+    zap_alert_preview_ready = (
+        ZAP_ENABLED and ZAP_PREVIEW_ALERT is not None and _active_zap_alert() is not None
+    )
+    zap_alert_duration = max(int(ZAP_ALERT_DURATION), 1)
     ath_ready = _active_ath_price(current_time) is not None
     us_debt_ready = US_DEBT_ENABLED and us_debt_data is not None and us_debt_data[0] is not None
     btc_gold_ready = (
@@ -4954,6 +5701,7 @@ def update_display_mode(current_time):
         ("difficulty", difficulty_ready, max(int(DIFFICULTY_SHOW_FOR), 1)),
         ("hashrate", hashrate_ready, max(int(HASHRATE_SHOW_FOR), 1)),
         ("lightning", lightning_ready, max(int(LIGHTNING_SHOW_FOR), 1)),
+        ("zap stats", zap_stats_ready, max(int(ZAP_SHOW_FOR), 1)),
         ("btc history", history_ready, max(int(BTC_HISTORY_SHOW_FOR), 1)),
         ("obituaries", obituary_ready, obituary_duration),
     )
@@ -4971,11 +5719,39 @@ def update_display_mode(current_time):
         next_mode = "24h chart"
     elif FEAR_GREED_PHOTO_MODE and gauge_ready:
         next_mode = "fear & greed"
+    elif ZAP_PHOTO_MODE and zap_stats_ready:
+        next_mode = "zap stats"
+    elif zap_alert_preview_ready:
+        next_mode = "zap alert"
     elif ath_pending_interrupt and ath_ready:
+        if display_mode == "zap alert" and zap_active_alert is not None:
+            zap_pending_alerts.insert(0, zap_active_alert)
+            zap_active_alert = None
         ath_pending_interrupt = False
         next_mode = "all time high"
         if display_mode == "all time high":
             display_mode_started = current_time
+    elif display_mode == "zap alert":
+        if not ZAP_ENABLED or not ZAP_ALERT_ENABLED or zap_active_alert is None:
+            zap_active_alert = None
+            next_mode = "dashboard"
+        elif elapsed >= zap_alert_duration:
+            if zap_pending_alerts:
+                zap_active_alert = zap_pending_alerts.pop(0)
+                display_mode_started = current_time
+                network_stats_render_key = None
+                render_network_stats("zap alert")
+            else:
+                zap_active_alert = None
+                next_mode = "dashboard"
+    elif (
+        ZAP_ENABLED
+        and ZAP_ALERT_ENABLED
+        and zap_pending_alerts
+        and display_mode != "all time high"
+    ):
+        zap_active_alert = zap_pending_alerts.pop(0)
+        next_mode = "zap alert"
     elif display_mode == "dashboard":
         ticker_hold_active = (
             last_ticker_finished is not None
@@ -5020,6 +5796,8 @@ def update_display_mode(current_time):
             "block 1m",
             "hashrate",
             "lightning",
+            "zap stats",
+            "zap alert",
             "all time high",
             "us debt",
             "btc gold",
@@ -5279,6 +6057,7 @@ while True:
     update_difficulty_adjustment(current_time)
     update_hashrate_stats(current_time)
     update_lightning_stats(current_time)
+    update_zap_stats(current_time)
     update_btc_ath(current_time)
     update_us_debt_stats(current_time)
     update_gold_stats(current_time)

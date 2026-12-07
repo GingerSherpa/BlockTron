@@ -50,6 +50,14 @@ FUNCTIONS = {
     "_pick_next_obituary", "update_obituary_data",
     "_draw_obituary_ticker_band", "render_obituary_screen",
     "step_obituary_ticker",
+    "_is_valid_npub", "_reset_zap_state", "_set_zap_owner_npub",
+    "load_zap_owner_npub", "_fold_zap_char", "_has_ascii_alnum",
+    "_sanitize_zap_label", "_truncate_bitmap_text",
+    "_resolve_zap_profile_name", "_format_zap_sats",
+    "_parse_zap_stats_payload", "_parse_zap_feed_payload",
+    "_fetch_zap_json", "fetch_zap_stats_and_feed", "record_zap_poll_result",
+    "update_zap_stats", "_active_zap_stats", "_active_zap_alert",
+    "_measure_ink_bounds", "_draw_zap_icon", "render_zap_stats_screen", "render_zap_alert_screen",
     "render_network_stats",
     "_chart_index", "_append_chart_bucket", "_reset_chart_history",
     "record_chart_price", "_chart_x", "_chart_y", "_draw_chart_line",
@@ -94,9 +102,12 @@ STATE_NAMES = {
     "btc_gold_history_cycle_idx",
     "obituary_total", "obituary_year_counts", "obituary_pool", "obituary_active",
     "obituary_shown_count", "last_obituary_fetch", "obituary_ticker_last_x",
+    "zap_owner_npub", "zap_stats_data", "zap_last_received",
+    "last_zap_fetch", "zap_seen_ids", "zap_seen_initialized",
+    "zap_pending_alerts", "zap_active_alert",
     "network_stats_visible", "network_stats_render_key",
     "network_stats_bitmap", "network_stats_palette", "network_stats_grid",
-    "api_chart_history_url", "device_id", "device_api_key",
+    "local_chart_history_url", "api_chart_history_url", "device_id", "device_api_key",
 }
 
 
@@ -151,7 +162,7 @@ def firmware_namespace(mock_fear_greed_fetch=True):
                     "US_DEBT_", "BTC_GOLD_", "GOLD_",
                     "BTC_PRICE_HISTORY_", "BTC_HISTORICAL_",
                     "SUPPLY_", "SATS_USD_",
-                    "OBITUARY_", "_OBITUARY_",
+                    "OBITUARY_", "_OBITUARY_", "ZAP_",
                 ))
                 or name in STATE_NAMES
                 or name.startswith("price_chart_")
@@ -163,6 +174,7 @@ def firmware_namespace(mock_fear_greed_fetch=True):
         "gc": SimpleNamespace(collect=Mock()),
         "json": json,
         "random": random,
+        "os": SimpleNamespace(getenv=Mock(return_value="")),
         "time": SimpleNamespace(
             monotonic=lambda: 0,
             time=lambda: 1796437000,
@@ -596,6 +608,7 @@ class PriceHistoryTests(unittest.TestCase):
                     if isinstance(statement, ast.Global):
                         for name in statement.names:
                             namespace.setdefault(name, 1)
+                namespace["local_chart_history_url"] = ""
                 namespace["api_chart_history_url"] = ""
                 response = Mock(status_code=200)
                 response.json.return_value = settings
@@ -604,6 +617,22 @@ class PriceHistoryTests(unittest.TestCase):
                 exec(compiled, namespace)
                 namespace["fetch_cloud_settings"]()
                 self.assertEqual(namespace["api_chart_history_url"], expected)
+
+        # Local CHART_HISTORY_URL override takes precedence over cloud settings
+        namespace = firmware_namespace()
+        for statement in function.body:
+            if isinstance(statement, ast.Global):
+                for name in statement.names:
+                    namespace.setdefault(name, 1)
+        namespace["local_chart_history_url"] = "https://local.example/chart/history"
+        namespace["api_chart_history_url"] = ""
+        response = Mock(status_code=200)
+        response.json.return_value = {"api_chart_history_url": "https://other.example/history"}
+        namespace["settings_url"] = "https://example.test/settings"
+        namespace["matrixportal"].network = SimpleNamespace(fetch=Mock(return_value=response))
+        exec(compiled, namespace)
+        namespace["fetch_cloud_settings"]()
+        self.assertEqual(namespace["api_chart_history_url"], "https://local.example/chart/history")
 
 
 class DisplayRotationTests(unittest.TestCase):
@@ -1172,6 +1201,7 @@ class BitcoinHistoryTests(unittest.TestCase):
             if isinstance(statement, ast.Global):
                 for name in statement.names:
                     namespace.setdefault(name, 1)
+        namespace["local_chart_history_url"] = ""
         namespace["api_chart_history_url"] = ""
         response = Mock(status_code=200)
         response.json.return_value = {"conf_display_btc_history_enabled": False}
@@ -1914,6 +1944,7 @@ class MacroSoundMoneyTests(unittest.TestCase):
             if isinstance(statement, ast.Global):
                 for name in statement.names:
                     namespace.setdefault(name, 1)
+        namespace["local_chart_history_url"] = ""
         namespace["api_chart_history_url"] = ""
         response = Mock(status_code=200)
         response.json.return_value = {
@@ -2446,6 +2477,403 @@ class BitcoinObituariesTests(unittest.TestCase):
         ns["fetch_cloud_settings"]()
         self.assertFalse(ns["OBITUARY_ENABLED"])
         self.assertFalse(ns["OBITUARY_QUOTE_TICKER_ENABLED"])
+
+
+class NostrZapNotifierTests(unittest.TestCase):
+    VALID_NPUB = "npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m"
+    OTHER_NPUB = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6"
+
+    def setUp(self):
+        self.firmware = firmware_namespace()
+
+    @staticmethod
+    def _mock_response(status_code=200, payload=None):
+        resp = Mock(status_code=status_code)
+        resp.json.return_value = payload
+        return resp
+
+    def test_npub_validation_and_loader_priority(self):
+        fw = self.firmware
+        is_valid = fw["_is_valid_npub"]
+        self.assertTrue(is_valid(self.VALID_NPUB))
+        self.assertTrue(is_valid("  " + self.VALID_NPUB.upper() + "  "))
+        # Reject bad prefix, bad length, non-bech32 chars (b, i, o, 1), and non-strings
+        self.assertFalse(is_valid(""))
+        self.assertFalse(is_valid(None))
+        self.assertFalse(is_valid(12345))
+        self.assertFalse(is_valid("nsec1" + self.VALID_NPUB[5:]))
+        self.assertFalse(is_valid(self.VALID_NPUB[:-1]))
+        self.assertFalse(is_valid(self.VALID_NPUB[:-1] + "b"))
+        self.assertFalse(is_valid(self.VALID_NPUB[:-1] + "o"))
+
+        # Falls back to ZAP_OWNER_NPUB when settings.toml env is empty
+        fw["os"].getenv.return_value = ""
+        fw["ZAP_OWNER_NPUB"] = self.OTHER_NPUB
+        self.assertTrue(fw["load_zap_owner_npub"]())
+        self.assertEqual(fw["zap_owner_npub"], self.OTHER_NPUB)
+
+        # settings.toml ZAP_OWNER_NPUB takes precedence over code default
+        fw["os"].getenv.return_value = self.VALID_NPUB.upper()
+        self.assertTrue(fw["load_zap_owner_npub"]())
+        self.assertEqual(fw["zap_owner_npub"], self.VALID_NPUB)
+
+        # Malformed npub cleanly disables zap counter
+        fw["os"].getenv.return_value = "npub1notvalid"
+        self.assertFalse(fw["load_zap_owner_npub"]())
+        self.assertEqual(fw["zap_owner_npub"], "")
+
+    def test_cloud_settings_accepts_zap_options_and_resets_on_npub_change(self):
+        function = next(
+            node for node in TREE.body
+            if isinstance(node, ast.FunctionDef) and node.name == "fetch_cloud_settings"
+        )
+        compiled = compile(ast.Module(body=[function], type_ignores=[]), str(CODE_PATH), "exec")
+        ns = firmware_namespace()
+        for statement in function.body:
+            if isinstance(statement, ast.Global):
+                for name in statement.names:
+                    ns.setdefault(name, 1)
+        ns["api_chart_history_url"] = ""
+        ns["zap_owner_npub"] = self.OTHER_NPUB
+        ns["zap_stats_data"] = (500, 2, "24H", "OLD", None)
+        ns["zap_seen_ids"].append("old-id")
+        ns["zap_seen_initialized"] = True
+        ns["last_zap_fetch"] = 100
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            "conf_display_zap_enabled": True,
+            "conf_display_zap_alert_enabled": False,
+            "conf_zap_stats_range": "7d",
+            "conf_zap_owner_npub": self.VALID_NPUB,
+        }
+        ns["settings_url"] = "https://example.test/settings"
+        ns["matrixportal"].network = SimpleNamespace(fetch=Mock(return_value=response))
+        exec(compiled, ns)
+        ns["fetch_cloud_settings"]()
+
+        self.assertTrue(ns["ZAP_ENABLED"])
+        self.assertFalse(ns["ZAP_ALERT_ENABLED"])
+        self.assertEqual(ns["ZAP_STATS_RANGE"], "7d")
+        self.assertEqual(ns["zap_owner_npub"], self.VALID_NPUB)
+        # Switching npub clears stale stats & dedupe state
+        self.assertIsNone(ns["zap_stats_data"])
+        self.assertEqual(ns["zap_seen_ids"], [])
+        self.assertFalse(ns["zap_seen_initialized"])
+        self.assertIsNone(ns["last_zap_fetch"])
+
+    def test_parse_stats_and_feed_handles_emojis_nip05_anon_and_bad_payloads(self):
+        fw = self.firmware
+        stats = fw["_parse_zap_stats_payload"]({
+            "range": "24h",
+            "received": {"sats": 42069, "count": 7},
+            "profile": {"display_name": "\u26a1\U0001f919", "name": "jack", "nip05": "jack@primal.net"},
+        })
+        self.assertEqual(stats, (42069, 7, "24H", "JACK"))
+
+        # Zero zaps is valid (confirms connected npub with 0 recent zaps)
+        zero_stats = fw["_parse_zap_stats_payload"]({
+            "received": {"sats": 0, "count": 0},
+            "profile": {"nip05": "_@nostr.build"},
+        }, range_key="7d")
+        self.assertEqual(zero_stats, (0, 0, "7D", "NOSTR.BUILD"))
+
+        # Malformed stats payloads return None
+        self.assertIsNone(fw["_parse_zap_stats_payload"](None))
+        self.assertIsNone(fw["_parse_zap_stats_payload"]({"received": {"sats": True, "count": 1}}))
+
+        feed = fw["_parse_zap_feed_payload"]({
+            "zaps": [
+                {"id": "z1", "amount_sat": 2100, "sender": "aa11bb22cc33", "comment": "gm \u26a1", "anonymous": False},
+                {"id": "z2", "amount_sat": 500, "sender": "dd44ee55ff66", "comment": "", "anonymous": True},
+                {"id": "z3", "amount_sat": 100, "sender": "998877665544", "comment": "", "anonymous": False},
+                {"id": "", "amount_sat": 100},
+                {"id": "z4", "amount_sat": 0},
+            ],
+            "profiles": {
+                "aa11bb22cc33": {"display_name": "\u26a1\u26a1", "nip05": "alice@example.com"},
+            },
+        })
+        self.assertEqual(feed, [
+            ("z1", 2100, "ALICE", "GM"),
+            ("z2", 500, "ANON", ""),
+            ("z3", 100, "NPUB..65544", ""),
+        ])
+
+    def test_sanitize_folds_latin_diacritics_and_skips_punctuation_only_names(self):
+        fw = self.firmware
+        self.assertEqual(fw["_sanitize_zap_label"]("⚡ Café José 日本 ₿"), "CAFE JOSE")
+        self.assertEqual(fw["_sanitize_zap_label"]("Müller—Straße"), "MULLER-STRASSE")
+        self.assertEqual(fw["_sanitize_zap_label"]("Łukasz & Søren"), "LUKASZ & SOREN")
+        self.assertEqual(fw["_sanitize_zap_label"]("Ｓａｔｏｓｈｉ"), "SATOSHI")
+        # NFD decomposed accents also fold cleanly
+        self.assertEqual(fw["_sanitize_zap_label"]("Cafe\u0301"), "CAFE")
+
+        # Display name that leaves only punctuation after stripping CJK/emoji falls back to name/npub
+        feed = fw["_parse_zap_feed_payload"]({
+            "zaps": [
+                {"id": "z1", "amount_sat": 1337, "sender": "pk_accent"},
+                {"id": "z2", "amount_sat": 4200, "sender": "pk_punct"},
+                {"id": "z3", "amount_sat": 210, "sender": "npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9k4m2"},
+            ],
+            "profiles": {
+                "pk_accent": {"display_name": "⚡ Café José 日本 ₿", "name": "jose"},
+                "pk_punct": {"display_name": "⚡ (日本) ⚡", "name": "satoshi_jp"},
+                "npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9k4m2": {
+                    "display_name": "中本哲史",
+                    "name": "サトシ",
+                },
+            },
+        })
+        self.assertEqual(feed, [
+            ("z1", 1337, "CAFE JOSE", ""),
+            ("z2", 4200, "SATOSHI_JP", ""),
+            ("z3", 210, "NPUB..9K4M2", ""),
+        ])
+
+    def test_first_poll_seeds_silently_and_subsequent_poll_triggers_live_alerts(self):
+        fw = self.firmware
+        fw["zap_owner_npub"] = self.VALID_NPUB
+        # Even if configured below 60s, minimum 60s zap.observer cadence is enforced
+        fw["ZAP_POLL_INTERVAL"] = 15
+
+        stats_r1 = self._mock_response(200, {
+            "range": "24h",
+            "received": {"sats": 1000, "count": 2},
+            "profile": {"name": "jack"},
+        })
+        feed_r1 = self._mock_response(200, {
+            "zaps": [
+                {"id": "z2", "amount_sat": 600, "sender": "pub2", "comment": "nice", "anonymous": False},
+                {"id": "z1", "amount_sat": 400, "sender": "pub1", "comment": "", "anonymous": False},
+            ],
+            "profiles": {
+                "pub2": {"display_name": "Bob"},
+                "pub1": {"name": "Alice"},
+            },
+        })
+        fw["matrixportal"].network.requests.get.side_effect = [stats_r1, feed_r1]
+
+        fw["update_zap_stats"](10)
+        self.assertEqual(fw["zap_stats_data"], (1000, 2, "24H", "JACK", (600, "BOB", "NICE")))
+        self.assertTrue(fw["zap_seen_initialized"])
+        self.assertEqual(fw["zap_seen_ids"], ["z1", "z2"])
+        # Initial boot poll must NOT fire stale zap alerts
+        self.assertEqual(fw["zap_pending_alerts"], [])
+        stats_r1.close.assert_called_once()
+        feed_r1.close.assert_called_once()
+
+        # Polling before 60s minimum interval is skipped
+        fw["update_zap_stats"](55)
+        self.assertEqual(fw["matrixportal"].network.requests.get.call_count, 2)
+
+        # Second poll at t=70 (>= 60s later) discovers two fresh zaps (newest first in feed)
+        stats_r2 = self._mock_response(200, {
+            "range": "24h",
+            "received": {"sats": 3600, "count": 4},
+            "profile": {"name": "jack"},
+        })
+        feed_r2 = self._mock_response(200, {
+            "zaps": [
+                {"id": "z4", "amount_sat": 2100, "sender": "pub4", "comment": "gm", "anonymous": False},
+                {"id": "z3", "amount_sat": 500, "sender": "pub3", "comment": "", "anonymous": True},
+                {"id": "z2", "amount_sat": 600, "sender": "pub2", "comment": "nice", "anonymous": False},
+            ],
+            "profiles": {"pub4": {"display_name": "Satoshi"}},
+        })
+        fw["matrixportal"].network.requests.get.side_effect = [stats_r2, feed_r2]
+
+        fw["update_zap_stats"](70)
+        self.assertEqual(fw["zap_stats_data"], (3600, 4, "24H", "JACK", (2100, "SATOSHI", "GM")))
+        # Queued chronologically: z3 first, then z4
+        self.assertEqual(fw["zap_pending_alerts"], [
+            (500, "ANON", ""),
+            (2100, "SATOSHI", "GM"),
+        ])
+
+    def test_live_zap_alert_interrupt_drains_queue_and_yields_to_ath(self):
+        fw = self.firmware
+        fw["conf_display_chart_enabled"] = False
+        fw["FEAR_GREED_ENABLED"] = False
+        fw["HALVING_ENABLED"] = False
+        fw["MEMPOOL_ENABLED"] = False
+        fw["DIFFICULTY_ENABLED"] = False
+        fw["BLOCK_1M_ENABLED"] = False
+        fw["HASHRATE_ENABLED"] = False
+        fw["LIGHTNING_ENABLED"] = False
+        fw["BTC_HISTORY_ENABLED"] = False
+        fw["ZAP_ALERT_DURATION"] = 12
+        fw["zap_pending_alerts"].extend([
+            (500, "ANON", ""),
+            (2100, "SATOSHI", "GM"),
+        ])
+
+        # Immediately interrupts dashboard for first alert
+        fw["update_display_mode"](10)
+        self.assertEqual(fw["display_mode"], "zap alert")
+        self.assertEqual(fw["zap_active_alert"], (500, "ANON", ""))
+        self.assertFalse(fw["network_stats_grid"].hidden)
+        self.assertTrue(fw["matrixportal"].display.root_group[0].hidden)
+
+        # Holds for ZAP_ALERT_DURATION (12s)
+        fw["update_display_mode"](21)
+        self.assertEqual(fw["display_mode"], "zap alert")
+        self.assertEqual(fw["zap_active_alert"], (500, "ANON", ""))
+
+        # Advances seamlessly to second queued alert at t=22
+        fw["update_display_mode"](22)
+        self.assertEqual(fw["display_mode"], "zap alert")
+        self.assertEqual(fw["zap_active_alert"], (2100, "SATOSHI", "GM"))
+
+        # ATH breakout preempts zap alert without losing it (re-queued at front)
+        fw["record_btc_ath_price"](130000, 25)
+        fw["time"].monotonic = lambda: 25
+        fw["update_display_mode"](25)
+        self.assertEqual(fw["display_mode"], "all time high")
+        self.assertEqual(fw["zap_pending_alerts"], [(2100, "SATOSHI", "GM")])
+
+        # After ATH finishes (15s), the preserved zap alert resumes and then returns to dashboard
+        fw["time"].monotonic = lambda: 40
+        fw["update_display_mode"](40)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        fw["update_display_mode"](41)
+        self.assertEqual(fw["display_mode"], "zap alert")
+        self.assertEqual(fw["zap_active_alert"], (2100, "SATOSHI", "GM"))
+        fw["update_display_mode"](53)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        self.assertIsNone(fw["zap_active_alert"])
+
+    def test_rotation_includes_zap_stats_when_configured_and_skips_when_unset(self):
+        fw = self.firmware
+        fw["conf_display_chart_enabled"] = False
+        fw["FEAR_GREED_ENABLED"] = False
+        fw["HALVING_ENABLED"] = False
+        fw["MEMPOOL_ENABLED"] = False
+        fw["DIFFICULTY_ENABLED"] = False
+        fw["BLOCK_1M_ENABLED"] = False
+        fw["HASHRATE_ENABLED"] = False
+        fw["LIGHTNING_ENABLED"] = False
+        fw["BTC_HISTORY_ENABLED"] = False
+
+        # Without npub, stays on dashboard
+        fw["update_display_mode"](180)
+        self.assertEqual(fw["display_mode"], "dashboard")
+
+        # With configured npub & stats (15s slot -> 165s dashboard)
+        fw["zap_owner_npub"] = self.VALID_NPUB
+        fw["zap_stats_data"] = (21450, 14, "24H", "JACK", (2100, "ALICE", ""))
+        fw["display_mode_started"] = 0
+        for ts, expected in ((0, "dashboard"), (164.9, "dashboard"), (165, "zap stats"), (180, "dashboard")):
+            fw["update_display_mode"](ts)
+            self.assertEqual(fw["display_mode"], expected, f"at t={ts}")
+
+    def test_render_zap_stats_and_alert_screens_palette_formatting_and_previews(self):
+        fw = self.firmware
+        self.assertEqual(fw["_format_zap_sats"](0), "0")
+        self.assertEqual(fw["_format_zap_sats"](21450), "21450")
+        self.assertEqual(fw["_format_zap_sats"](100000), "100K")
+        self.assertEqual(fw["_format_zap_sats"](125400), "125.4K")
+        self.assertEqual(fw["_format_zap_sats"](1250000), "1.25M")
+        self.assertEqual(fw["_format_zap_sats"](12500000), "12.5M")
+
+        # Stats screen with zaps uses purple header, amber bolt/range, white hero, cyan count, green latest zap
+        # and omits the owner handle from the top bar (no cyan pixels in rows 0..6) and tiny bolt from bottom row
+        fw["render_zap_stats_screen"](fw["ZAP_PHOTO_SAMPLE"])
+        pix = fw["network_stats_bitmap"].pixels
+        colors = set(pix.values())
+        self.assertTrue({
+            fw["STATS_PURPLE"], fw["STATS_AMBER"], fw["STATS_WHITE"],
+            fw["STATS_CYAN"], fw["STATS_GREEN"],
+        }.issubset(colors))
+        top_bar_colors = {c for (x, y), c in pix.items() if y <= 6}
+        self.assertNotIn(fw["STATS_CYAN"], top_bar_colors)
+        bottom_colors = {c for (x, y), c in pix.items() if y >= 26}
+        self.assertNotIn(fw["STATS_AMBER"], bottom_colors)
+        for y0, y1 in ((1, 5), (9, 22), (26, 30)):
+            xs = [x for (x, y), c in pix.items() if y0 <= y <= y1 and c != 0]
+            self.assertLessEqual(abs(min(xs) - (63 - max(xs))), 1)
+
+        # Stats screen with 0 zaps shows ZAP.OBSERVER attribution in dim gray
+        fw["render_zap_stats_screen"]((0, 0, "24H", "CHESTER", None))
+        self.assertIn(fw["STATS_DIM"], fw["network_stats_bitmap"].pixels.values())
+
+        # Alert mini bolt silhouette is 180-degree symmetric (matching left/right edges)
+        bolt_icon = fw["ZAP_MINI_BOLT_ICON"]
+        bolt_h, bolt_w = len(bolt_icon), len(bolt_icon[0])
+        for ry in range(bolt_h):
+            for rx in range(bolt_w):
+                self.assertEqual(
+                    bolt_icon[ry][rx] != ".",
+                    bolt_icon[bolt_h - 1 - ry][bolt_w - 1 - rx] != ".",
+                )
+
+        # Alert screen renders symmetric purple/amber frame, sharp bolt, and centered rows across all amounts
+        for sample in (
+            (4, "BOB", ""),
+            (2100, "CHESTER", "GM"),
+            (125400, "VERY_LONG_NOSTR_HANDLE", ""),
+            (1250000, "SATOSHI", ""),
+        ):
+            fw["render_zap_alert_screen"](sample)
+            pix = fw["network_stats_bitmap"].pixels
+            self.assertEqual(pix[(2, 0)], fw["STATS_AMBER"])
+            self.assertEqual(pix[(32, 0)], fw["STATS_PURPLE"])
+            self.assertEqual(pix[(2, 31)], fw["STATS_AMBER"])
+            self.assertEqual(pix[(32, 31)], fw["STATS_PURPLE"])
+            self.assertEqual(pix[(61, 31)], fw["STATS_AMBER"])
+            hero_colors = {c for (x, y), c in pix.items() if 10 <= y <= 21}
+            self.assertIn(fw["STATS_AMBER"], hero_colors)
+            self.assertIn(fw["STATS_WHITE"], hero_colors)
+            self.assertIn(fw["STATS_CYAN"], pix.values())
+            for y0, y1 in ((0, 0), (2, 6), (10, 21), (25, 29), (31, 31)):
+                xs = [x for (x, y), c in pix.items() if y0 <= y <= y1 and c != 0]
+                self.assertLessEqual(abs(min(xs) - (63 - max(xs))), 1)
+
+        # Alert bottom row shows sender directly (no "FROM " prefix) so longer handles fit
+        fw["render_zap_alert_screen"]((2100, "CHESTER", "GM"))
+        sender_xs = [
+            x for (x, y), c in fw["network_stats_bitmap"].pixels.items()
+            if 25 <= y <= 29 and c != 0
+        ]
+        expected_w, _ = fw["_measure_ink_bounds"](fw["chart_loading_font"], "CHESTER", tight=True)
+        self.assertEqual(max(sender_xs) - min(sender_xs) + 1, expected_w)
+
+        # Truncation with ellipsis trims long handles cleanly without trailing separators or bare "..."
+        font = fw["chart_loading_font"]
+        self.assertEqual(
+            fw["_truncate_bitmap_text"](font, "ALICE SATOSHI", 60, tight=True, ellipsis="..."),
+            "ALICE SATOSHI",
+        )
+        long_trimmed = fw["_truncate_bitmap_text"](
+            font, "VERY_LONG_NOSTR_HANDLE", 60, tight=True, ellipsis="..."
+        )
+        self.assertTrue(long_trimmed.endswith("..."))
+        self.assertFalse(long_trimmed[:-3].endswith(("_", " ", ".", "-")))
+        self.assertLessEqual(fw["_measure_ink_bounds"](font, long_trimmed, tight=True)[0], 60)
+        sep_trimmed = fw["_truncate_bitmap_text"](
+            font, "VERY_LONG", 23, tight=True, ellipsis="..."
+        )
+        self.assertEqual(sep_trimmed, "VERY...")
+        tiny_trimmed = fw["_truncate_bitmap_text"](
+            font, "CHESTER", 7, tight=True, ellipsis="..."
+        )
+        self.assertNotEqual(tiny_trimmed, "...")
+        self.assertLessEqual(fw["_measure_ink_bounds"](font, tiny_trimmed, tight=True)[0], 7)
+
+        # Night dimming scales Nostr purple cleanly
+        fw["apply_dim_level"](2)
+        self.assertEqual(
+            fw["network_stats_palette"][fw["STATS_PURPLE"]],
+            fw["dim_color"](0xA855F7, 2),
+        )
+
+        # Photo mode and preview alert work without a live npub
+        fw["ZAP_PHOTO_MODE"] = True
+        fw["update_display_mode"](10)
+        self.assertEqual(fw["display_mode"], "zap stats")
+        fw["ZAP_PHOTO_MODE"] = False
+        fw["ZAP_PREVIEW_ALERT"] = (2100, "CHESTER", "GM")
+        fw["update_display_mode"](20)
+        self.assertEqual(fw["display_mode"], "zap alert")
 
 
 if __name__ == "__main__":
