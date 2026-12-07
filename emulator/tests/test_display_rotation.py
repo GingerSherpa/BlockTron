@@ -1,5 +1,6 @@
 import ast
 import json
+import time as std_time
 import unittest
 from array import array
 from pathlib import Path
@@ -28,6 +29,16 @@ FUNCTIONS = {
     "_parse_ath_coingecko", "_parse_ath_coinpaprika", "fetch_btc_ath",
     "update_btc_ath", "record_btc_ath_price", "_active_ath_price",
     "_format_ath_price", "render_ath_screen",
+    "_draw_macro_icon", "_shift_iso_date_years", "_parse_us_debt_record",
+    "fetch_us_debt_stats", "update_us_debt_stats", "_format_compact_pct",
+    "_format_debt_trillions", "render_us_debt_screen",
+    "_parse_gold_yahoo", "_parse_gold_coingecko", "_parse_gold_coinpaprika",
+    "fetch_gold_stats", "update_gold_stats", "_supply_stats",
+    "render_btc_gold_screen", "_parse_historical_btc_price",
+    "fetch_btc_historical_prices", "update_btc_historical_prices",
+    "_format_table_price", "render_btc_price_history_screen",
+    "_available_btc_gold_history_years", "render_btc_gold_history_screen",
+    "render_supply_screen", "render_sats_usd_screen",
     "render_network_stats",
     "_chart_index", "_append_chart_bucket", "_reset_chart_history",
     "record_chart_price", "_chart_x", "_chart_y", "_draw_chart_line",
@@ -50,7 +61,8 @@ STATE_NAMES = {
     "STATUS_PIXEL_INDEX", "TICKER_TEXT_INDEX", "TIME_TEXT_INDEX",
     "PRICE_COLOR", "BLOCKHEIGHT_COLOR", "MOSCOW_COLOR",
     "STATUS_PIXEL_COLOR", "TICKER_COLOR", "TIME_COLOR",
-    "DASHBOARD_TEXT_COLORS",
+    "DASHBOARD_TEXT_COLORS", "DASHBOARD_MIN_SHOW_FOR",
+    "MONTH_ABBR", "MACRO_ICONS",
     "GAUGE_WHITE_INDEX", "GAUGE_LABEL_INDEX",
     "TICKER_SYNC_WITH_SCREENS", "TICKER_SYNC_MIN_CHART_BUCKETS",
     "display_mode", "display_mode_started", "chart_visible",
@@ -64,6 +76,10 @@ STATE_NAMES = {
     "ath_celebration_price", "ath_celebration_started",
     "ath_last_interrupt_price", "ath_last_interrupt_time",
     "ath_pending_interrupt",
+    "us_debt_data", "last_us_debt_fetch",
+    "gold_data", "last_gold_fetch",
+    "btc_historical_prices", "last_btc_history_price_fetch",
+    "btc_gold_history_cycle_idx",
     "network_stats_visible", "network_stats_render_key",
     "network_stats_bitmap", "network_stats_palette", "network_stats_grid",
     "api_chart_history_url", "device_id", "device_api_key",
@@ -118,6 +134,9 @@ def firmware_namespace(mock_fear_greed_fetch=True):
                     "NIGHT_DIM_", "HALVING_", "MEMPOOL_", "DIFFICULTY_",
                     "BLOCK_1M_", "HASHRATE_", "LIGHTNING_",
                     "STATS_", "BTC_HISTORY_", "ATH_",
+                    "US_DEBT_", "BTC_GOLD_", "GOLD_",
+                    "BTC_PRICE_HISTORY_", "BTC_HISTORICAL_",
+                    "SUPPLY_", "SATS_USD_",
                 ))
                 or name in STATE_NAMES
                 or name.startswith("price_chart_")
@@ -126,8 +145,13 @@ def firmware_namespace(mock_fear_greed_fetch=True):
                 selected.append(node)
     namespace = {
         "array": array,
+        "gc": SimpleNamespace(collect=Mock()),
         "json": json,
-        "time": SimpleNamespace(monotonic=lambda: 0, time=lambda: 1796437000),
+        "time": SimpleNamespace(
+            monotonic=lambda: 0,
+            time=lambda: 1796437000,
+            mktime=std_time.mktime,
+        ),
     }
     exec(compile(ast.Module(body=selected, type_ignores=[]), str(CODE_PATH), "exec"), namespace)
     dashboard = SimpleNamespace(hidden=False)
@@ -573,6 +597,8 @@ class DisplayRotationTests(unittest.TestCase):
         self.firmware["MEMPOOL_ENABLED"] = False
         self.firmware["DIFFICULTY_ENABLED"] = False
         self.firmware["BLOCK_1M_ENABLED"] = False
+        self.firmware["SUPPLY_ENABLED"] = False
+        self.firmware["SATS_USD_ENABLED"] = False
         self.firmware["record_chart_price"](100, 0)
 
     def assert_mode(self, timestamp, expected):
@@ -743,6 +769,8 @@ class NetworkStatsAndNightDimTests(unittest.TestCase):
     def setUp(self):
         self.firmware = firmware_namespace()
         self.firmware["BLOCK_1M_ENABLED"] = False
+        self.firmware["SUPPLY_ENABLED"] = False
+        self.firmware["SATS_USD_ENABLED"] = False
         self.firmware["record_chart_price"](54000, 0)
         self.firmware["last_displayed_block_height"] = 978671
         self.firmware["mempool_fees"] = (4, 8, 14)
@@ -969,6 +997,8 @@ class BitcoinHistoryTests(unittest.TestCase):
     def setUp(self):
         self.firmware = firmware_namespace()
         self.firmware["BLOCK_1M_ENABLED"] = False
+        self.firmware["SUPPLY_ENABLED"] = False
+        self.firmware["SATS_USD_ENABLED"] = False
         self.firmware["record_chart_price"](65000, 0)
         self.firmware["last_displayed_block_height"] = 940000
         self.firmware["mempool_fees"] = (4, 8, 15)
@@ -1370,6 +1400,8 @@ class NetworkModesTests(unittest.TestCase):
         fw["MEMPOOL_ENABLED"] = False
         fw["DIFFICULTY_ENABLED"] = False
         fw["BTC_HISTORY_ENABLED"] = False
+        fw["SUPPLY_ENABLED"] = False
+        fw["SATS_USD_ENABLED"] = False
         fw["last_displayed_block_height"] = 978823
         fw["hashrate_data"] = (980.5, 145.1, (950.0, 980.5))
         fw["lightning_data"] = (3754, 16230, 32518)
@@ -1534,6 +1566,344 @@ class TickerScreenSyncTests(unittest.TestCase):
             fw["reconcile_ticker_message"]("Happy Bitcoin Pizza Day!"),
             "Happy Bitcoin Pizza Day!",
         )
+
+
+class MacroSoundMoneyTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace()
+
+    @staticmethod
+    def _mock_response(status_code=200, payload=None):
+        resp = Mock(status_code=status_code)
+        resp.json.return_value = payload
+        return resp
+
+    def test_us_debt_parse_leap_date_fetch_and_render(self):
+        fw = self.firmware
+        self.assertEqual(fw["_shift_iso_date_years"]("2024-02-29", 1), "2023-02-28")
+        self.assertEqual(fw["_shift_iso_date_years"]("2024-02-29", 4), "2020-02-29")
+        self.assertEqual(fw["_format_debt_trillions"](40.81e12, detailed=True), "$40.81T")
+        self.assertEqual(fw["_format_debt_trillions"](38.4e12, detailed=False), "$38T")
+        self.assertEqual(fw["_format_compact_pct"](6.34), "+6.3%")
+        self.assertEqual(fw["_format_compact_pct"](41.2), "+41%")
+        self.assertEqual(fw["_format_compact_pct"](-10.4), "-10%")
+
+        r_latest = self._mock_response(
+            200,
+            {"data": [{"record_date": "2026-12-04", "tot_pub_debt_out_amt": "40810000000000.00"}]},
+        )
+        r_1y = self._mock_response(
+            200,
+            {"data": [{"record_date": "2025-12-04", "tot_pub_debt_out_amt": "38400000000000.00"}]},
+        )
+        r_5y = self._mock_response(
+            200,
+            {"data": [{"record_date": "2021-12-03", "tot_pub_debt_out_amt": "28950000000000.00"}]},
+        )
+        fw["matrixportal"].network.requests.get.side_effect = [r_latest, r_1y, r_5y]
+        fw["update_us_debt_stats"](10)
+        self.assertEqual(fw["us_debt_data"], (40.81e12, 38.4e12, 28.95e12))
+        for resp in (r_latest, r_1y, r_5y):
+            resp.close.assert_called_once()
+
+        fw["render_network_stats"]("us debt")
+        pixels = fw["network_stats_bitmap"].pixels
+        self.assertTrue(pixels)
+        # Orange temple icon on left of title, white hero value, red +pct deltas
+        self.assertIn(fw["STATS_ORANGE"], pixels.values())
+        self.assertIn(fw["STATS_WHITE"], pixels.values())
+        self.assertIn(fw["STATS_RED"], pixels.values())
+
+        # Partial data (missing 5Y) still renders cleanly
+        fw["render_us_debt_screen"]((40.81e12, 38.4e12, None))
+        self.assertTrue(fw["network_stats_bitmap"].pixels)
+
+    def test_gold_yahoo_parse_fallbacks_and_btc_gold_render(self):
+        fw = self.firmware
+        now_unix = int(std_time.mktime((2026, 12, 7, 12, 0, 0, 0, 0, -1)))
+        year_sec = 365.25 * 86400
+        timestamps = [
+            int(now_unix - 4 * year_sec),
+            int(now_unix - 3 * year_sec),
+            int(now_unix - 2 * year_sec),
+            int(now_unix - 1 * year_sec),
+            now_unix,
+        ]
+        closes = [1795.0, 2045.0, 2635.0, 3120.0, 3739.0]
+        yahoo_payload = {
+            "chart": {
+                "result": [
+                    {
+                        "meta": {"regularMarketPrice": 3739.25},
+                        "timestamp": timestamps,
+                        "indicators": {"quote": [{"close": closes}]},
+                    }
+                ]
+            }
+        }
+        parsed = fw["_parse_gold_yahoo"](yahoo_payload, now_unix=now_unix)
+        self.assertIsNotNone(parsed)
+        spot, hist = parsed
+        self.assertAlmostEqual(spot, 3739.25, places=2)
+        self.assertEqual(hist, {1: 3120.0, 2: 2635.0, 3: 2045.0, 4: 1795.0})
+
+        # Fallback from Yahoo -> CoinGecko -> CoinPaprika
+        y_fail = self._mock_response(503, {})
+        cg_fail = self._mock_response(429, {})
+        cp_ok = self._mock_response(200, {"quotes": {"USD": {"price": 3741.5}}})
+        fw["matrixportal"].network.requests.get.side_effect = [y_fail, cg_fail, cp_ok]
+        fw["update_gold_stats"](10)
+        self.assertEqual(fw["gold_data"], (3741.5, {}))
+        for resp in (y_fail, cg_fail, cp_ok):
+            resp.close.assert_called_once()
+        self.assertGreaterEqual(fw["gc"].collect.call_count, 3)
+
+        # Render BTC vs Gold ratio + flippening progress bar
+        fw["last_displayed_btc_price"] = "47885"
+        fw["last_displayed_block_height"] = 978823
+        fw["render_network_stats"]("btc gold")
+        pixels = fw["network_stats_bitmap"].pixels
+        self.assertTrue(pixels)
+        self.assertIn(fw["STATS_AMBER"], pixels.values())
+        self.assertIn(fw["STATS_ORANGE"], pixels.values())
+        self.assertIn(fw["STATS_WHITE"], pixels.values())
+
+    def test_btc_price_history_fetch_leap_day_and_table_render(self):
+        fw = self.firmware
+        # Unsynced RTC (year 2000) returns None cleanly
+        fw["get_local_time_struct"].return_value = SimpleNamespace(
+            tm_year=2000, tm_mon=2, tm_mday=29, tm_hour=12, tm_min=0
+        )
+        self.assertIsNone(fw["fetch_btc_historical_prices"]())
+
+        # Leap day clamps to Feb 28 for non-leap years and keeps Feb 29 for leap year 4Y ago
+        fw["get_local_time_struct"].return_value = SimpleNamespace(
+            tm_year=2028, tm_mon=2, tm_mday=29, tm_hour=12, tm_min=0
+        )
+        resps = [
+            self._mock_response(200, {"prices": [{"USD": 89200}]}),
+            self._mock_response(200, {"prices": [{"USD": 100400}]}),
+            self._mock_response(200, {"prices": [{"USD": 43800}]}),
+            self._mock_response(200, {"prices": [{"USD": 17100}]}),
+        ]
+        fw["matrixportal"].network.requests.get.side_effect = resps
+        fw["update_btc_historical_prices"](10)
+        self.assertEqual(
+            fw["btc_historical_prices"],
+            {
+                1: (89200.0, "FEB 2027"),
+                2: (100400.0, "FEB 2026"),
+                3: (43800.0, "FEB 2025"),
+                4: (17100.0, "FEB 2024"),
+            },
+        )
+        for resp in resps:
+            resp.close.assert_called_once()
+
+        # Price formatter across scales
+        self.assertEqual(fw["_format_table_price"](1250000, with_dollar=True), "$1.2M")
+        self.assertEqual(fw["_format_table_price"](100400), "100K")
+        self.assertEqual(fw["_format_table_price"](89200), "89K")
+        self.assertEqual(fw["_format_table_price"](950, with_dollar=True), "$950")
+
+        fw["last_displayed_btc_price"] = "47885"
+        fw["render_network_stats"]("btc history table")
+        pixels = fw["network_stats_bitmap"].pixels
+        self.assertTrue(pixels)
+        # Mix of red (1Y/2Y losses) and green (3Y/4Y gains), orange header, white prices
+        self.assertIn(fw["STATS_RED"], pixels.values())
+        self.assertIn(fw["STATS_GREEN"], pixels.values())
+        self.assertIn(fw["STATS_ORANGE"], pixels.values())
+        self.assertIn(fw["STATS_WHITE"], pixels.values())
+
+    def test_btc_gold_history_cycling_and_opt2_btc_icon(self):
+        fw = self.firmware
+        fw["last_displayed_btc_price"] = "47885"
+        fw["btc_historical_prices"] = {
+            1: (89200.0, "DEC 2025"),
+            2: (100400.0, "DEC 2024"),
+            3: (43800.0, "DEC 2023"),
+            4: (17100.0, "DEC 2022"),
+        }
+        fw["gold_data"] = (
+            3739.0,
+            {1: 3120.0, 2: 2635.0, 3: 2045.0, 4: 1795.0},
+        )
+        # Order starts with 4Y AGO, then 1Y, 2Y, 3Y
+        self.assertEqual(
+            fw["_available_btc_gold_history_years"](
+                fw["btc_historical_prices"], fw["gold_data"]
+            ),
+            (4, 1, 2, 3),
+        )
+
+        # Render 4Y AGO (BTC outperforms gold -> green footer) and 1Y AGO (gold outperforms -> amber footer)
+        for yrs in (4, 1, 2, 3):
+            fw["render_btc_gold_history_screen"](
+                47885.0, fw["btc_historical_prices"], fw["gold_data"], yrs
+            )
+            pixels = fw["network_stats_bitmap"].pixels
+            self.assertTrue(pixels)
+            # Opt 2 7x7 orange BTC coin with white B at (1, 9)..(7, 15)
+            coin_colors = {
+                c for (x, y), c in pixels.items() if 1 <= x <= 7 and 9 <= y <= 15
+            }
+            self.assertEqual(coin_colors, {fw["STATS_ORANGE"], fw["STATS_WHITE"]})
+            # 7x6 gold bars icon at (1, 17)..(7, 22)
+            gold_colors = {
+                c for (x, y), c in pixels.items() if 1 <= x <= 7 and 17 <= y <= 22
+            }
+            self.assertIn(fw["STATS_AMBER"], gold_colors)
+
+    def test_supply_scarcity_math_and_render(self):
+        fw = self.firmware
+        # Epoch 0: block 100 (blocks 0..100 inclusive) -> 5050 BTC mined, 50 BTC subsidy
+        mined0, left0, pct0, sub0 = fw["_supply_stats"](100)
+        self.assertAlmostEqual(mined0, 5050.0)
+        self.assertAlmostEqual(sub0, 50.0)
+        self.assertAlmostEqual(left0, 21000000.0 - 5050.0)
+
+        # Epoch 4 (current, block 940000): 19.98M+ BTC mined, 3.125 subsidy, ~95.2% progress fraction
+        mined4, left4, pct4, sub4 = fw["_supply_stats"](940000)
+        self.assertGreater(mined4, 19900000.0)
+        self.assertLess(mined4, 21000000.0)
+        self.assertAlmostEqual(sub4, 3.125)
+        self.assertGreater(pct4, 0.94)
+        self.assertLess(pct4, 1.0)
+
+        fw["last_displayed_block_height"] = 940000
+        fw["render_network_stats"]("supply")
+        pixels = fw["network_stats_bitmap"].pixels
+        self.assertTrue(pixels)
+        self.assertIn(fw["STATS_ORANGE"], pixels.values())
+        self.assertIn(fw["STATS_WHITE"], pixels.values())
+        self.assertIn(fw["STATS_CYAN"], pixels.values())
+
+    def test_sats_per_dollar_render_with_and_without_history(self):
+        fw = self.firmware
+        fw["last_displayed_btc_price"] = "47885"
+        fw["btc_historical_prices"] = None
+        fw["render_network_stats"]("sats usd")
+        self.assertTrue(fw["network_stats_bitmap"].pixels)
+
+        # With 1Y and 4Y historical BTC prices
+        fw["btc_historical_prices"] = {
+            1: (89200.0, "DEC 2025"),
+            4: (17100.0, "DEC 2022"),
+        }
+        fw["render_network_stats"]("sats usd")
+        pixels = fw["network_stats_bitmap"].pixels
+        self.assertIn(fw["STATS_WHITE"], pixels.values())
+        self.assertIn(fw["STATS_ORANGE"], pixels.values())
+        self.assertIn(fw["STATS_GREEN"], pixels.values())
+        self.assertIn(fw["STATS_RED"], pixels.values())
+
+        # Extreme hyperbitcoinization (> $1M BTC -> < 100 sats/$1) renders cleanly
+        fw["render_sats_usd_screen"](1250000.0, fw["btc_historical_prices"])
+        self.assertTrue(fw["network_stats_bitmap"].pixels)
+
+    def test_thematic_four_chapter_rotation_order_floor_and_card_cycling(self):
+        fw = self.firmware
+        # Populate every screen so all 14 screens are active in one cycle
+        fw["record_chart_price"](47885, 0)
+        fw["last_displayed_btc_price"] = "47885"
+        fw["last_displayed_block_height"] = 940000
+        fw["fear_greed_value"] = 25
+        fw["mempool_fees"] = (4, 8, 15)
+        fw["difficulty_data"] = (65.0, 2.1, 700, 4.8)
+        fw["hashrate_data"] = (980.5, 145.1, (950.0, 980.5))
+        fw["lightning_data"] = (3754, 16230, 32518)
+        fw["us_debt_data"] = (40.81e12, 38.4e12, 28.95e12)
+        fw["gold_data"] = (
+            3739.0,
+            {1: 3120.0, 2: 2635.0, 3: 2045.0, 4: 1795.0},
+        )
+        fw["btc_historical_prices"] = {
+            1: (89200.0, "DEC 2025"),
+            2: (100400.0, "DEC 2024"),
+            3: (43800.0, "DEC 2023"),
+            4: (17100.0, "DEC 2022"),
+        }
+        # Pizza Day so Milestone chapter also triggers
+        fw["get_local_time_struct"].return_value = SimpleNamespace(
+            tm_year=2026, tm_mon=5, tm_mday=22, tm_hour=12, tm_min=0
+        )
+
+        expected_sequence = [
+            ("dashboard", fw["DASHBOARD_MIN_SHOW_FOR"]),
+            # Chapter 1: Market & Price
+            ("24h chart", fw["conf_display_chart_duration"]),
+            ("fear & greed", fw["FEAR_GREED_SHOW_FOR"]),
+            ("btc history table", fw["BTC_PRICE_HISTORY_SHOW_FOR"]),
+            ("sats usd", fw["SATS_USD_SHOW_FOR"]),
+            # Chapter 2: Sound Money & Macro
+            ("btc gold", fw["BTC_GOLD_SHOW_FOR"]),
+            ("btc gold history", fw["BTC_GOLD_HISTORY_SHOW_FOR"]),
+            ("us debt", fw["US_DEBT_SHOW_FOR"]),
+            ("supply", fw["SUPPLY_SHOW_FOR"]),
+            # Chapter 3: Network & Protocol
+            ("halving", fw["HALVING_SHOW_FOR"]),
+            ("block 1m", fw["BLOCK_1M_SHOW_FOR"]),
+            ("mempool", fw["MEMPOOL_SHOW_FOR"]),
+            ("difficulty", fw["DIFFICULTY_SHOW_FOR"]),
+            ("hashrate", fw["HASHRATE_SHOW_FOR"]),
+            ("lightning", fw["LIGHTNING_SHOW_FOR"]),
+            # Chapter 4: Milestones
+            ("btc history", fw["BTC_HISTORY_SHOW_FOR"]),
+        ]
+
+        t = 0.0
+        for mode, duration in expected_sequence:
+            fw["update_display_mode"](t)
+            self.assertEqual(fw["display_mode"], mode, f"expected {mode} at t={t}")
+            t += duration
+
+        # Back to dashboard on next cycle, and btc_gold_history_cycle_idx incremented by 1
+        fw["update_display_mode"](t)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        self.assertEqual(fw["btc_gold_history_cycle_idx"], 1)
+
+        # Advance 3 more full cycles to confirm btc_gold_history cycles 4Y -> 1Y -> 2Y -> 3Y -> 4Y
+        cycle_len = sum(d for _, d in expected_sequence)
+        for cycle in range(1, 5):
+            # Step through each mode in this cycle
+            ct = cycle * cycle_len
+            for _, duration in expected_sequence:
+                fw["update_display_mode"](ct)
+                ct += duration
+        self.assertEqual(fw["btc_gold_history_cycle_idx"] % 4, 1)
+
+    def test_cloud_settings_accepts_all_six_macro_screen_toggles(self):
+        function = next(
+            node for node in TREE.body
+            if isinstance(node, ast.FunctionDef) and node.name == "fetch_cloud_settings"
+        )
+        compiled = compile(ast.Module(body=[function], type_ignores=[]), str(CODE_PATH), "exec")
+        namespace = firmware_namespace()
+        for statement in function.body:
+            if isinstance(statement, ast.Global):
+                for name in statement.names:
+                    namespace.setdefault(name, 1)
+        namespace["api_chart_history_url"] = ""
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            "conf_display_us_debt_enabled": False,
+            "conf_display_btc_gold_enabled": False,
+            "conf_display_btc_price_history_enabled": False,
+            "conf_display_btc_gold_history_enabled": False,
+            "conf_display_supply_enabled": False,
+            "conf_display_sats_usd_enabled": False,
+        }
+        namespace["settings_url"] = "https://example.test/settings"
+        namespace["matrixportal"].network = SimpleNamespace(fetch=Mock(return_value=response))
+        exec(compiled, namespace)
+        namespace["fetch_cloud_settings"]()
+        self.assertFalse(namespace["US_DEBT_ENABLED"])
+        self.assertFalse(namespace["BTC_GOLD_ENABLED"])
+        self.assertFalse(namespace["BTC_PRICE_HISTORY_ENABLED"])
+        self.assertFalse(namespace["BTC_GOLD_HISTORY_ENABLED"])
+        self.assertFalse(namespace["SUPPLY_ENABLED"])
+        self.assertFalse(namespace["SATS_USD_ENABLED"])
 
 
 if __name__ == "__main__":

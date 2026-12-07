@@ -134,6 +134,89 @@ ATH_COINPAPRIKA_API_URL = "https://api.coinpaprika.com/v1/tickers/btc-bitcoin"
 TICKER_SYNC_WITH_SCREENS = True
 TICKER_SYNC_MIN_CHART_BUCKETS = 40  # ~20h of 30-min buckets before overriding 24h Chg
 
+# Minimum seconds to stay on the main dashboard each cycle when many feature
+# screens are enabled (keeps the live price, clock, and scrolling ticker visible).
+DASHBOARD_MIN_SHOW_FOR = 40
+
+# ------------------------- Macro & Sound-Money Screens ------------------------
+US_DEBT_ENABLED = True
+US_DEBT_SHOW_FOR = 12             # Seconds the US National Debt screen stays on screen
+US_DEBT_REFRESH_INTERVAL = 21600  # Refresh every 6 hours (Treasury updates once per business day)
+US_DEBT_API_URL = (
+    "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/"
+    "accounting/od/debt_to_penny?fields=record_date,tot_pub_debt_out_amt"
+    "&sort=-record_date&page[size]=1"
+)
+
+BTC_GOLD_ENABLED = True
+BTC_GOLD_SHOW_FOR = 12            # Seconds the BTC/Gold ratio + flippening screen stays on screen
+BTC_GOLD_HISTORY_ENABLED = True
+BTC_GOLD_HISTORY_SHOW_FOR = 12    # Seconds the cycling BTC vs Gold historical card stays on screen
+GOLD_REFRESH_INTERVAL = 1800      # Refresh gold spot + 5y monthly history every 30 minutes
+GOLD_TOTAL_TROY_OZ = 6953000000.0  # ~216,265 tonnes above-ground gold supply (~6.953B troy oz)
+GOLD_YAHOO_API_URL = (
+    "https://query1.finance.yahoo.com/v8/finance/chart/PAXG-USD?range=5y&interval=1mo"
+)
+GOLD_COINGECKO_API_URL = (
+    "https://api.coingecko.com/api/v3/simple/price?ids=pax-gold&vs_currencies=usd"
+)
+GOLD_COINPAPRIKA_API_URL = "https://api.coinpaprika.com/v1/tickers/paxg-pax-gold"
+
+BTC_PRICE_HISTORY_ENABLED = True
+BTC_PRICE_HISTORY_SHOW_FOR = 12   # Seconds the 1Y-4Y BTC History table stays on screen
+BTC_PRICE_HISTORY_REFRESH_INTERVAL = 21600  # Refresh historical BTC prices every 6 hours
+BTC_HISTORICAL_PRICE_API_URL = (
+    "https://mempool.space/api/v1/historical-price?currency=USD&timestamp="
+)
+
+SUPPLY_ENABLED = True
+SUPPLY_SHOW_FOR = 12              # Seconds the 21M Supply Scarcity screen stays on screen
+
+SATS_USD_ENABLED = True
+SATS_USD_SHOW_FOR = 12            # Seconds the Sats per Dollar screen stays on screen
+
+MONTH_ABBR = (
+    "", "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+    "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+)
+
+MACRO_ICONS = {
+    "temple": (
+        "....O....",
+        "..OOOOO..",
+        "OOOOOOOOO",
+        ".O.O.O.O.",
+        ".O.O.O.O.",
+        ".O.O.O.O.",
+        "OOOOOOOOO",
+    ),
+    "gold_bars": (
+        "..YYYYY..",
+        ".YYYYYYY.",
+        ".........",
+        "YYYY.YYYY",
+        "YYYY.YYYY",
+        ".........",
+    ),
+    "btc_coin": (
+        "..OOO..",
+        ".OWWOO.",
+        "OOWOWOO",
+        "OOWWOOO",
+        "OOWOWOO",
+        ".OWWOO.",
+        "..OOO..",
+    ),
+    "gold_bars_7": (
+        "..YYY..",
+        ".YYYYY.",
+        ".......",
+        "YYY.YYY",
+        "YYY.YYY",
+        ".......",
+    ),
+}
+
 STATS_PROGRESS_BAR_TICKS = False  # Set True to show 25%/50%/75% tick marks inside progress bars
 
 STATS_COLORS = (
@@ -531,6 +614,13 @@ ath_celebration_started = None
 ath_last_interrupt_price = None
 ath_last_interrupt_time = None
 ath_pending_interrupt = False
+us_debt_data = None
+last_us_debt_fetch = None
+gold_data = None
+last_gold_fetch = None
+btc_historical_prices = None
+last_btc_history_price_fetch = None
+btc_gold_history_cycle_idx = 0
 network_stats_visible = False
 network_stats_render_key = None
 network_stats_bitmap = None
@@ -674,6 +764,12 @@ def fetch_cloud_settings():
     global NIGHT_DIM_END_HOUR
     global NIGHT_DIM_LEVEL
     global BTC_HISTORY_ENABLED
+    global US_DEBT_ENABLED
+    global BTC_GOLD_ENABLED
+    global BTC_PRICE_HISTORY_ENABLED
+    global BTC_GOLD_HISTORY_ENABLED
+    global SUPPLY_ENABLED
+    global SATS_USD_ENABLED
 
     try:
         timed_print(f"Fetching settings from {settings_url}...")
@@ -782,6 +878,42 @@ def fetch_cloud_settings():
             )
             if isinstance(btc_history_enabled, bool):
                 BTC_HISTORY_ENABLED = btc_history_enabled
+
+            us_debt_enabled = settings_json.get(
+                "conf_display_us_debt_enabled", US_DEBT_ENABLED
+            )
+            if isinstance(us_debt_enabled, bool):
+                US_DEBT_ENABLED = us_debt_enabled
+
+            btc_gold_enabled = settings_json.get(
+                "conf_display_btc_gold_enabled", BTC_GOLD_ENABLED
+            )
+            if isinstance(btc_gold_enabled, bool):
+                BTC_GOLD_ENABLED = btc_gold_enabled
+
+            btc_price_history_enabled = settings_json.get(
+                "conf_display_btc_price_history_enabled", BTC_PRICE_HISTORY_ENABLED
+            )
+            if isinstance(btc_price_history_enabled, bool):
+                BTC_PRICE_HISTORY_ENABLED = btc_price_history_enabled
+
+            btc_gold_history_enabled = settings_json.get(
+                "conf_display_btc_gold_history_enabled", BTC_GOLD_HISTORY_ENABLED
+            )
+            if isinstance(btc_gold_history_enabled, bool):
+                BTC_GOLD_HISTORY_ENABLED = btc_gold_history_enabled
+
+            supply_enabled = settings_json.get(
+                "conf_display_supply_enabled", SUPPLY_ENABLED
+            )
+            if isinstance(supply_enabled, bool):
+                SUPPLY_ENABLED = supply_enabled
+
+            sats_usd_enabled = settings_json.get(
+                "conf_display_sats_usd_enabled", SATS_USD_ENABLED
+            )
+            if isinstance(sats_usd_enabled, bool):
+                SATS_USD_ENABLED = sats_usd_enabled
 
             timed_print("Cloud settings have been updated.")
         else:
@@ -985,7 +1117,7 @@ def setup_network_stats_display():
 chart_loading_font = bitmap_font.load_font(FEAR_GREED_FONT)
 chart_loading_font.load_glyphs("0123456789 +-.,/%~$ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 chart_header_font = bitmap_font.load_font("/fonts/5x8-lean.bdf")
-chart_header_font.load_glyphs("0123456789+-.%$KM,")
+chart_header_font.load_glyphs("0123456789+-.%$KBMT,")
 big_number_font = bitmap_font.load_font("/fonts/Arial-Bold-12.bdf")
 big_number_font.load_glyphs("0123456789.M")
 price_chart_bitmap = displayio.Bitmap(64, 32, 9)
@@ -1009,6 +1141,12 @@ if (
     or HASHRATE_ENABLED
     or LIGHTNING_ENABLED
     or ATH_ENABLED
+    or US_DEBT_ENABLED
+    or BTC_GOLD_ENABLED
+    or BTC_PRICE_HISTORY_ENABLED
+    or BTC_GOLD_HISTORY_ENABLED
+    or SUPPLY_ENABLED
+    or SATS_USD_ENABLED
 ):
     setup_network_stats_display()
 
@@ -3083,6 +3221,862 @@ def render_ath_screen(price):
     )
 
 
+def _draw_macro_icon(bitmap, icon_name, origin_x, origin_y):
+    """Draw a compact pixel-art icon from MACRO_ICONS into the shared 64x32 bitmap."""
+    rows = MACRO_ICONS.get(icon_name)
+    if not rows:
+        return
+    for row_idx, row_pixels in enumerate(rows):
+        py = origin_y + row_idx
+        if py < 0 or py >= 32:
+            continue
+        for col_idx, pixel_ch in enumerate(row_pixels):
+            color_idx = BTC_HISTORY_ICON_COLORS.get(pixel_ch, 0)
+            if color_idx:
+                px = origin_x + col_idx
+                if 0 <= px < 64:
+                    bitmap[px, py] = color_idx
+
+
+def _shift_iso_date_years(iso_date, years_back):
+    """Return 'YYYY-MM-DD' shifted back by years_back (clamping Feb 29 -> Feb 28)."""
+    if not isinstance(iso_date, str) or len(iso_date) < 10:
+        return None
+    try:
+        year = int(iso_date[0:4]) - int(years_back)
+        month = int(iso_date[5:7])
+        day = int(iso_date[8:10])
+    except ValueError:
+        return None
+    if month == 2 and day == 29:
+        is_leap = (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
+        if not is_leap:
+            day = 28
+    return "{:04d}-{:02d}-{:02d}".format(year, month, day)
+
+
+def _parse_us_debt_record(payload):
+    """Extract (record_date, debt_usd) from a Treasury Fiscal Data payload."""
+    if not isinstance(payload, dict):
+        return None, None
+    rows = payload.get("data")
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        return None, None
+    row = rows[0]
+    rec_date = row.get("record_date")
+    raw_amt = row.get("tot_pub_debt_out_amt")
+    try:
+        amt = float(raw_amt)
+    except (TypeError, ValueError):
+        return None, None
+    if amt <= 0:
+        return None, None
+    return rec_date, amt
+
+
+def fetch_us_debt_stats():
+    """Fetch latest US National Debt plus 1Y and 5Y prior figures from Treasury API."""
+    def _fetch_one(url):
+        response = None
+        try:
+            response = matrixportal.network.requests.get(url, timeout=10)
+            if response.status_code != 200:
+                return None, None
+            return _parse_us_debt_record(response.json())
+        except Exception as e:
+            timed_print("US Debt fetch Err:", e)
+            return None, None
+        finally:
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:
+                    pass
+
+    rec_date, latest_amt = _fetch_one(US_DEBT_API_URL)
+    if latest_amt is None:
+        return None
+    debt_1y = None
+    debt_5y = None
+    date_1y = _shift_iso_date_years(rec_date, 1)
+    if date_1y:
+        _, debt_1y = _fetch_one(
+            "{}&filter=record_date:lte:{}".format(US_DEBT_API_URL, date_1y)
+        )
+    date_5y = _shift_iso_date_years(rec_date, 5)
+    if date_5y:
+        _, debt_5y = _fetch_one(
+            "{}&filter=record_date:lte:{}".format(US_DEBT_API_URL, date_5y)
+        )
+    return (latest_amt, debt_1y, debt_5y)
+
+
+def update_us_debt_stats(current_time):
+    """Refresh US National Debt data every US_DEBT_REFRESH_INTERVAL seconds."""
+    global us_debt_data, last_us_debt_fetch
+    if not US_DEBT_ENABLED:
+        return
+    if (
+        last_us_debt_fetch is not None
+        and current_time - last_us_debt_fetch < US_DEBT_REFRESH_INTERVAL
+    ):
+        return
+    last_us_debt_fetch = current_time
+    fetched = fetch_us_debt_stats()
+    if fetched is not None:
+        us_debt_data = fetched
+        if display_mode == "us debt":
+            render_network_stats("us debt")
+
+
+def _format_compact_pct(pct_value):
+    """Format signed percent delta concisely for 4x6-lean columns."""
+    if pct_value is None:
+        return "--"
+    abs_val = abs(pct_value)
+    sign = "+" if pct_value >= 0 else "-"
+    if abs_val >= 1000.0:
+        return "{}{:.1f}K%".format(sign, abs_val / 1000.0)
+    if abs_val >= 10.0:
+        return "{}{:.0f}%".format(sign, abs_val)
+    return "{}{:.1f}%".format(sign, abs_val)
+
+
+def _format_debt_trillions(amount_usd, detailed=True):
+    """Format USD debt figure as '$40.81T' (detailed) or '$38T' (compact)."""
+    if amount_usd is None or amount_usd <= 0:
+        return "--"
+    if amount_usd >= 1e12:
+        t_val = amount_usd / 1e12
+        if detailed:
+            return "${:.2f}T".format(t_val)
+        if t_val >= 10.0:
+            return "${:.0f}T".format(t_val)
+        return "${:.1f}T".format(t_val)
+    return "${:.0f}B".format(amount_usd / 1e9)
+
+
+def render_us_debt_screen(debt_tuple):
+    """Render US National Debt hero figure with 1Y and 5Y growth comparison."""
+    if network_stats_bitmap is None or not debt_tuple or debt_tuple[0] is None:
+        return
+    latest_amt, debt_1y, debt_5y = debt_tuple
+    network_stats_bitmap.fill(0)
+
+    _draw_macro_icon(network_stats_bitmap, "temple", 2, 1)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "US DEBT", 14, 2, STATS_ORANGE, tight=False
+    )
+
+    hero = _format_debt_trillions(latest_amt, detailed=True)
+    hero_w, _ = _measure_bitmap_text(chart_header_font, hero, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_header_font,
+        hero,
+        max(1, (64 - hero_w) // 2),
+        9,
+        STATS_WHITE,
+        tight=True,
+    )
+
+    # Shift 1Y row up 1px so y=24 stays blank between the two 3x7 '$' stems
+    if debt_1y is not None and debt_1y > 0:
+        pct_1y = ((latest_amt - debt_1y) / debt_1y) * 100.0
+        _draw_bitmap_text(
+            network_stats_bitmap, chart_loading_font, "1Y", 2, 18, STATS_DIM, tight=True
+        )
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            _format_debt_trillions(debt_1y, detailed=False),
+            15,
+            17,
+            STATS_WHITE,
+            tight=True,
+        )
+        p1 = _format_compact_pct(pct_1y)
+        p1_w, _ = _measure_bitmap_text(chart_loading_font, p1, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            p1,
+            62 - p1_w,
+            18,
+            STATS_RED if pct_1y >= 0 else STATS_GREEN,
+            tight=True,
+        )
+
+    if debt_5y is not None and debt_5y > 0:
+        pct_5y = ((latest_amt - debt_5y) / debt_5y) * 100.0
+        _draw_bitmap_text(
+            network_stats_bitmap, chart_loading_font, "5Y", 2, 26, STATS_DIM, tight=True
+        )
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            _format_debt_trillions(debt_5y, detailed=False),
+            15,
+            25,
+            STATS_WHITE,
+            tight=True,
+        )
+        p5 = _format_compact_pct(pct_5y)
+        p5_w, _ = _measure_bitmap_text(chart_loading_font, p5, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            p5,
+            62 - p5_w,
+            26,
+            STATS_RED if pct_5y >= 0 else STATS_GREEN,
+            tight=True,
+        )
+
+
+def _parse_gold_yahoo(payload, now_unix=None):
+    """Parse spot gold USD and 1Y-4Y historical closes from Yahoo Finance PAXG-USD chart."""
+    if not isinstance(payload, dict):
+        return None
+    chart = payload.get("chart")
+    if not isinstance(chart, dict):
+        return None
+    results = chart.get("result")
+    if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+        return None
+    res = results[0]
+    meta = res.get("meta")
+    spot = None
+    if isinstance(meta, dict):
+        try:
+            cand = float(meta.get("regularMarketPrice"))
+            if cand > 0:
+                spot = cand
+        except (TypeError, ValueError):
+            spot = None
+
+    timestamps = res.get("timestamp")
+    indicators = res.get("indicators")
+    closes = None
+    if isinstance(indicators, dict):
+        quote = indicators.get("quote")
+        if isinstance(quote, list) and quote and isinstance(quote[0], dict):
+            closes = quote[0].get("close")
+
+    history = {}
+    if isinstance(timestamps, list) and isinstance(closes, list) and len(timestamps) == len(closes):
+        valid = []
+        for ts, cl in zip(timestamps, closes):
+            try:
+                ts_val = int(ts)
+                cl_val = float(cl)
+            except (TypeError, ValueError):
+                continue
+            if cl_val > 0:
+                valid.append((ts_val, cl_val))
+        if valid:
+            if spot is None:
+                spot = valid[-1][1]
+            ref_ts = int(now_unix) if now_unix else valid[-1][0]
+            for years_ago in (1, 2, 3, 4):
+                target = ref_ts - years_ago * 31557600
+                best_diff = None
+                best_price = None
+                for ts_val, cl_val in valid:
+                    diff = abs(ts_val - target)
+                    if best_diff is None or diff < best_diff:
+                        best_diff = diff
+                        best_price = cl_val
+                # Accept monthly bar within 45 days of target anniversary
+                if best_diff is not None and best_diff <= 45 * 86400 and best_price is not None:
+                    history[years_ago] = best_price
+
+    if spot is None or spot <= 0:
+        return None
+    return (spot, history)
+
+
+def _parse_gold_coingecko(payload):
+    """Extract spot gold USD from CoinGecko pax-gold simple price payload."""
+    if not isinstance(payload, dict):
+        return None
+    paxg = payload.get("pax-gold")
+    if not isinstance(paxg, dict):
+        return None
+    try:
+        spot = float(paxg.get("usd"))
+    except (TypeError, ValueError):
+        return None
+    return (spot, {}) if spot > 0 else None
+
+
+def _parse_gold_coinpaprika(payload):
+    """Extract spot gold USD from CoinPaprika paxg-pax-gold ticker payload."""
+    if not isinstance(payload, dict):
+        return None
+    quotes = payload.get("quotes")
+    if not isinstance(quotes, dict):
+        return None
+    usd = quotes.get("USD")
+    if not isinstance(usd, dict):
+        return None
+    try:
+        spot = float(usd.get("price"))
+    except (TypeError, ValueError):
+        return None
+    return (spot, {}) if spot > 0 else None
+
+
+def fetch_gold_stats():
+    """Fetch spot gold USD + 1Y-4Y history via Yahoo PAXG-USD with CoinGecko/CoinPaprika fallbacks."""
+    now_unix = None
+    try:
+        now_t = get_local_time_struct()
+        if now_t is not None and now_t.tm_year >= 2020:
+            now_unix = int(
+                time.mktime(
+                    (
+                        now_t.tm_year,
+                        now_t.tm_mon,
+                        now_t.tm_mday,
+                        now_t.tm_hour,
+                        now_t.tm_min,
+                        0,
+                        0,
+                        0,
+                        -1,
+                    )
+                )
+            )
+    except Exception:
+        now_unix = None
+
+    sources = (
+        ("Yahoo", GOLD_YAHOO_API_URL, lambda p: _parse_gold_yahoo(p, now_unix)),
+        ("CoinGecko", GOLD_COINGECKO_API_URL, _parse_gold_coingecko),
+        ("CoinPaprika", GOLD_COINPAPRIKA_API_URL, _parse_gold_coinpaprika),
+    )
+    for name, url, parser in sources:
+        response = None
+        try:
+            response = matrixportal.network.requests.get(
+                url,
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=10,
+            )
+            if response.status_code != 200:
+                continue
+            parsed = parser(response.json())
+            if parsed is not None:
+                return parsed
+        except Exception as e:
+            timed_print(f"Gold {name} fetch Err:", e)
+        finally:
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:
+                    pass
+            gc.collect()
+    return None
+
+
+def update_gold_stats(current_time):
+    """Refresh gold spot & historical data every GOLD_REFRESH_INTERVAL seconds."""
+    global gold_data, last_gold_fetch
+    if not BTC_GOLD_ENABLED and not BTC_GOLD_HISTORY_ENABLED:
+        return
+    if (
+        last_gold_fetch is not None
+        and current_time - last_gold_fetch < GOLD_REFRESH_INTERVAL
+    ):
+        return
+    last_gold_fetch = current_time
+    fetched = fetch_gold_stats()
+    if fetched is not None:
+        spot, new_hist = fetched
+        # Preserve prior historical closes if a spot-only fallback answered this poll
+        if not new_hist and gold_data is not None and gold_data[1]:
+            new_hist = gold_data[1]
+        gold_data = (spot, new_hist)
+        if display_mode in ("btc gold", "btc gold history"):
+            render_network_stats(display_mode)
+
+
+def _supply_stats(block_height):
+    """Return (mined_btc, remaining_btc, pct_mined, current_subsidy) from block_height."""
+    if block_height is None or block_height <= 0:
+        return None
+    epoch = block_height // HALVING_INTERVAL
+    blocks_into = block_height % HALVING_INTERVAL
+    mined = 0.0
+    for completed in range(epoch):
+        mined += HALVING_INTERVAL * (50.0 / (2 ** completed))
+    subsidy = 50.0 / (2 ** epoch)
+    mined += (blocks_into + 1) * subsidy
+    if mined > 21000000.0:
+        mined = 21000000.0
+    remaining = max(0.0, 21000000.0 - mined)
+    pct = mined / 21000000.0
+    return (mined, remaining, pct, subsidy)
+
+
+def render_btc_gold_screen(btc_price, gold_tuple, block_height=None):
+    """Render 1 BTC in troy oz of gold, spot gold USD, and Gold Flippening progress bar."""
+    btc_price = _parse_displayed_price_float(btc_price)
+    if (
+        network_stats_bitmap is None
+        or btc_price is None
+        or not gold_tuple
+        or gold_tuple[0] is None
+        or gold_tuple[0] <= 0
+    ):
+        return
+    gold_spot = float(gold_tuple[0])
+    ratio_oz = btc_price / gold_spot
+    supply = _supply_stats(block_height)
+    mined_btc = supply[0] if supply is not None else 19950000.0
+    gold_mcap = gold_spot * GOLD_TOTAL_TROY_OZ
+    flip_ratio = (float(btc_price) * mined_btc) / gold_mcap if gold_mcap > 0 else 0.0
+
+    network_stats_bitmap.fill(0)
+    _draw_macro_icon(network_stats_bitmap, "gold_bars", 2, 1)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "BTC/GOLD", 13, 1, STATS_AMBER, tight=True
+    )
+
+    oz_text = "{:.0f}".format(ratio_oz) if ratio_oz >= 100.0 else "{:.1f}".format(ratio_oz)
+    oz_w, _ = _measure_bitmap_text(chart_header_font, oz_text, tight=True)
+    unit_w, _ = _measure_bitmap_text(chart_loading_font, "OZ", tight=True)
+    start_x = max(1, (64 - (oz_w + 3 + unit_w)) // 2)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_header_font, oz_text, start_x, 9, STATS_WHITE, tight=True
+    )
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        "OZ",
+        start_x + oz_w + 3,
+        10,
+        STATS_AMBER,
+        tight=True,
+    )
+
+    au_text = (
+        "AU ${:,.0f}".format(gold_spot)
+        if gold_spot < 10000.0
+        else "AU ${:.1f}K".format(gold_spot / 1000.0)
+    )
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, au_text, 2, 17, STATS_AMBER, tight=True
+    )
+    flip_pct = flip_ratio * 100.0
+    flip_text = "{:.0f}%".format(flip_pct) if flip_pct >= 100.0 else "{:.1f}%".format(flip_pct)
+    flip_w, _ = _measure_bitmap_text(chart_loading_font, flip_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        flip_text,
+        62 - flip_w,
+        18,
+        STATS_ORANGE,
+        tight=True,
+    )
+
+    _draw_progress_bar(
+        network_stats_bitmap, 2, 25, 60, 6, flip_ratio, STATS_ORANGE, STATS_DIM
+    )
+
+
+def _parse_historical_btc_price(payload):
+    """Extract USD price from mempool.space /api/v1/historical-price payload."""
+    if not isinstance(payload, dict):
+        return None
+    prices = payload.get("prices")
+    if not isinstance(prices, list) or not prices or not isinstance(prices[0], dict):
+        return None
+    try:
+        val = float(prices[0].get("USD"))
+    except (TypeError, ValueError):
+        return None
+    return val if val > 0 else None
+
+
+def fetch_btc_historical_prices():
+    """Fetch On-This-Day BTC USD prices for 1Y, 2Y, 3Y, and 4Y ago from mempool.space."""
+    now_t = get_local_time_struct()
+    if now_t is None or now_t.tm_year < 2020:
+        return None
+    results = {}
+    for years_ago in (1, 2, 3, 4):
+        target_year = now_t.tm_year - years_ago
+        day = now_t.tm_mday
+        if now_t.tm_mon == 2 and day == 29:
+            is_leap = (target_year % 4 == 0 and target_year % 100 != 0) or (
+                target_year % 400 == 0
+            )
+            if not is_leap:
+                day = 28
+        try:
+            ts = int(time.mktime((target_year, now_t.tm_mon, day, 12, 0, 0, 0, 0, -1)))
+        except Exception:
+            continue
+        url = "{}{}".format(BTC_HISTORICAL_PRICE_API_URL, ts)
+        response = None
+        try:
+            response = matrixportal.network.requests.get(url, timeout=10)
+            if response.status_code != 200:
+                continue
+            price = _parse_historical_btc_price(response.json())
+            if price is not None:
+                date_label = "{} {}".format(MONTH_ABBR[now_t.tm_mon], target_year)
+                results[years_ago] = (price, date_label)
+        except Exception as e:
+            timed_print(f"BTC {years_ago}Y history Err:", e)
+        finally:
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:
+                    pass
+    return results if results else None
+
+
+def update_btc_historical_prices(current_time):
+    """Refresh 1Y-4Y historical BTC prices every BTC_PRICE_HISTORY_REFRESH_INTERVAL seconds."""
+    global btc_historical_prices, last_btc_history_price_fetch
+    if (
+        not BTC_PRICE_HISTORY_ENABLED
+        and not BTC_GOLD_HISTORY_ENABLED
+        and not SATS_USD_ENABLED
+    ):
+        return
+    if (
+        last_btc_history_price_fetch is not None
+        and current_time - last_btc_history_price_fetch < BTC_PRICE_HISTORY_REFRESH_INTERVAL
+    ):
+        return
+    last_btc_history_price_fetch = current_time
+    fetched = fetch_btc_historical_prices()
+    if fetched is not None:
+        btc_historical_prices = fetched
+        if display_mode in ("btc history table", "btc gold history", "sats usd"):
+            render_network_stats(display_mode)
+
+
+def _format_table_price(price_usd, with_dollar=False):
+    """Format compact price for 4x6-lean tables ('89K', '$17.1K', '1.2M')."""
+    prefix = "$" if with_dollar else ""
+    if price_usd >= 1000000.0:
+        return "{}{:.1f}M".format(prefix, price_usd / 1000000.0)
+    if price_usd >= 100000.0:
+        return "{}{:.0f}K".format(prefix, price_usd / 1000.0)
+    if price_usd >= 1000.0:
+        if with_dollar:
+            return "{}{:.1f}K".format(prefix, price_usd / 1000.0)
+        return "{}{:.0f}K".format(prefix, price_usd / 1000.0)
+    return "{}{:.0f}".format(prefix, price_usd)
+
+
+def render_btc_price_history_screen(btc_price, hist_dict):
+    """Render 4-row 1Y-4Y Historical BTC price & return table."""
+    btc_price = _parse_displayed_price_float(btc_price)
+    if network_stats_bitmap is None or btc_price is None or not hist_dict:
+        return
+    network_stats_bitmap.fill(0)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "BTC HISTORY", 2, 1, STATS_ORANGE, tight=True
+    )
+    usd_w, _ = _measure_bitmap_text(chart_loading_font, "USD", tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "USD", 62 - usd_w, 1, STATS_DIM, tight=True
+    )
+
+    row_y = 7
+    for years_ago in (1, 2, 3, 4):
+        entry = hist_dict.get(years_ago)
+        if not entry or entry[0] is None or entry[0] <= 0:
+            row_y += 6
+            continue
+        old_price = float(entry[0])
+        pct = ((float(btc_price) - old_price) / old_price) * 100.0
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            "{}Y".format(years_ago),
+            2,
+            row_y,
+            STATS_DIM,
+            tight=True,
+        )
+        p_txt = _format_table_price(old_price, with_dollar=False)
+        p_w, _ = _measure_bitmap_text(chart_loading_font, p_txt, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            p_txt,
+            31 - p_w,
+            row_y,
+            STATS_WHITE,
+            tight=True,
+        )
+        pct_txt = _format_compact_pct(pct)
+        pct_w, _ = _measure_bitmap_text(chart_loading_font, pct_txt, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            pct_txt,
+            62 - pct_w,
+            row_y,
+            STATS_GREEN if pct >= 0 else STATS_RED,
+            tight=True,
+        )
+        row_y += 6
+
+
+def _available_btc_gold_history_years(hist_btc, gold_tuple):
+    """Return tuple of timeframes (preferring 4Y first) that have both BTC and Gold history."""
+    if not hist_btc or not gold_tuple or not gold_tuple[1]:
+        return ()
+    gold_hist = gold_tuple[1]
+    avail = []
+    for yr in (4, 1, 2, 3):
+        b_entry = hist_btc.get(yr)
+        g_price = gold_hist.get(yr)
+        if b_entry and b_entry[0] and b_entry[0] > 0 and g_price and g_price > 0:
+            avail.append(yr)
+    return tuple(avail)
+
+
+def render_btc_gold_history_screen(btc_price, hist_btc, gold_tuple, years_ago):
+    """Render cycling BTC vs Gold historical comparison card for the given years_ago."""
+    btc_price = _parse_displayed_price_float(btc_price)
+    if (
+        network_stats_bitmap is None
+        or btc_price is None
+        or not hist_btc
+        or not gold_tuple
+        or gold_tuple[0] is None
+        or gold_tuple[0] <= 0
+        or not gold_tuple[1]
+    ):
+        return
+    b_entry = hist_btc.get(years_ago)
+    gold_old = gold_tuple[1].get(years_ago)
+    if not b_entry or b_entry[0] is None or b_entry[0] <= 0 or gold_old is None or gold_old <= 0:
+        return
+    btc_old, date_label = float(b_entry[0]), b_entry[1]
+    gold_spot = float(gold_tuple[0])
+    btc_pct = ((float(btc_price) - btc_old) / btc_old) * 100.0
+    gold_pct = ((gold_spot - float(gold_old)) / float(gold_old)) * 100.0
+
+    network_stats_bitmap.fill(0)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        "{}Y AGO".format(years_ago),
+        2,
+        1,
+        STATS_ORANGE,
+        tight=True,
+    )
+    dt_w, _ = _measure_bitmap_text(chart_loading_font, date_label, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, date_label, 62 - dt_w, 1, STATS_DIM, tight=True
+    )
+    for col in range(2, 62):
+        network_stats_bitmap[col, 7] = STATS_DIM
+
+    # BTC row (Opt 2: 7x7 orange coin + white B)
+    _draw_macro_icon(network_stats_bitmap, "btc_coin", 2, 9)
+    btc_txt = _format_table_price(btc_old, with_dollar=True)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, btc_txt, 11, 9, STATS_WHITE, tight=True
+    )
+    bp_txt = _format_compact_pct(btc_pct)
+    bp_w, _ = _measure_bitmap_text(chart_loading_font, bp_txt, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        bp_txt,
+        62 - bp_w,
+        10,
+        STATS_GREEN if btc_pct >= 0 else STATS_RED,
+        tight=True,
+    )
+
+    # Gold row (matching 7x6 stacked bullion bars)
+    _draw_macro_icon(network_stats_bitmap, "gold_bars_7", 2, 18)
+    gold_txt = (
+        "${:,.0f}".format(gold_old)
+        if gold_old < 10000.0
+        else "${:.1f}K".format(gold_old / 1000.0)
+    )
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, gold_txt, 11, 17, STATS_WHITE, tight=True
+    )
+    gp_txt = _format_compact_pct(gold_pct)
+    gp_w, _ = _measure_bitmap_text(chart_loading_font, gp_txt, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        gp_txt,
+        62 - gp_w,
+        18,
+        STATS_AMBER if gold_pct >= 0 else STATS_RED,
+        tight=True,
+    )
+
+    spread = btc_pct - gold_pct
+    if spread >= 0:
+        foot = "BTC {} VS AU".format(_format_compact_pct(spread))
+        foot_color = STATS_CYAN
+    else:
+        foot = "AU {} VS BTC".format(_format_compact_pct(-spread))
+        foot_color = STATS_AMBER
+    foot_w, _ = _measure_bitmap_text(chart_loading_font, foot, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        foot,
+        max(1, (64 - foot_w) // 2),
+        26,
+        foot_color,
+        tight=True,
+    )
+
+
+def render_supply_screen(block_height):
+    """Render 21M Bitcoin Supply Scarcity (% mined, remaining BTC, and block subsidy)."""
+    stats = _supply_stats(block_height)
+    if network_stats_bitmap is None or stats is None:
+        return
+    mined_btc, remaining_btc, pct_mined, subsidy = stats
+    network_stats_bitmap.fill(0)
+
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "21M SUPPLY", 2, 1, STATS_ORANGE, tight=True
+    )
+    pct_txt = "{:.1f}%".format(pct_mined * 100.0)
+    pct_w, _ = _measure_bitmap_text(chart_loading_font, pct_txt, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, pct_txt, 62 - pct_w, 1, STATS_WHITE, tight=True
+    )
+
+    mined_txt = "{:.2f}M".format(mined_btc / 1000000.0)
+    mined_w, _ = _measure_bitmap_text(chart_header_font, mined_txt, tight=True)
+    unit_w, _ = _measure_bitmap_text(chart_loading_font, "BTC", tight=True)
+    start_x = max(1, (64 - (mined_w + 3 + unit_w)) // 2)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_header_font, mined_txt, start_x, 9, STATS_WHITE, tight=True
+    )
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        "BTC",
+        start_x + mined_w + 3,
+        10,
+        STATS_ORANGE,
+        tight=True,
+    )
+
+    _draw_progress_bar(
+        network_stats_bitmap, 2, 18, 60, 6, pct_mined, STATS_ORANGE, STATS_DIM
+    )
+
+    if remaining_btc >= 1000000.0:
+        rem_txt = "{:.2f}M LEFT".format(remaining_btc / 1000000.0)
+    elif remaining_btc >= 1000.0:
+        rem_txt = "{:.0f}K LEFT".format(remaining_btc / 1000.0)
+    else:
+        rem_txt = "{:.0f} LEFT".format(remaining_btc)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, rem_txt, 2, 26, STATS_CYAN, tight=True
+    )
+    sub_txt = "{:.3f}".format(subsidy) if subsidy < 10.0 else "{:.1f}".format(subsidy)
+    sub_w, _ = _measure_bitmap_text(chart_loading_font, sub_txt, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, sub_txt, 62 - sub_w, 26, STATS_AMBER, tight=True
+    )
+
+
+def render_sats_usd_screen(btc_price, hist_btc=None):
+    """Render Sats per $1 USD today plus optional 1Y and 4Y purchasing-power comparison."""
+    btc_price = _parse_displayed_price_float(btc_price)
+    if network_stats_bitmap is None or btc_price is None:
+        return
+    sats_now = int(round(100000000.0 / btc_price))
+    network_stats_bitmap.fill(0)
+
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "SATS / USD", 2, 1, STATS_ORANGE, tight=True
+    )
+    one_w, _ = _measure_bitmap_text(chart_loading_font, "$1", tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "$1", 62 - one_w, 0, STATS_DIM, tight=True
+    )
+
+    num_txt = (
+        "{:,}".format(sats_now)
+        if sats_now < 100000
+        else "{:.0f}K".format(sats_now / 1000.0)
+    )
+    num_w, _ = _measure_bitmap_text(chart_header_font, num_txt, tight=True)
+    unit_w, _ = _measure_bitmap_text(chart_loading_font, "SATS", tight=True)
+    start_x = max(1, (64 - (num_w + 3 + unit_w)) // 2)
+    hero_y = 9 if hist_btc else 13
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_header_font, num_txt, start_x, hero_y, STATS_WHITE, tight=True
+    )
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        "SATS",
+        start_x + num_w + 3,
+        hero_y + 1,
+        STATS_AMBER,
+        tight=True,
+    )
+
+    if hist_btc:
+        for years_ago, row_y in ((1, 19), (4, 26)):
+            entry = hist_btc.get(years_ago)
+            if not entry or entry[0] is None or entry[0] <= 0:
+                continue
+            sats_then = int(round(100000000.0 / float(entry[0])))
+            if sats_then <= 0:
+                continue
+            pct = ((sats_now - sats_then) / float(sats_then)) * 100.0
+            _draw_bitmap_text(
+                network_stats_bitmap,
+                chart_loading_font,
+                "{}Y".format(years_ago),
+                2,
+                row_y,
+                STATS_DIM,
+                tight=True,
+            )
+            then_txt = (
+                "{:,}".format(sats_then)
+                if sats_then < 100000
+                else "{:.0f}K".format(sats_then / 1000.0)
+            )
+            _draw_bitmap_text(
+                network_stats_bitmap, chart_loading_font, then_txt, 14, row_y, STATS_CYAN, tight=True
+            )
+            pct_txt = _format_compact_pct(pct)
+            pct_w, _ = _measure_bitmap_text(chart_loading_font, pct_txt, tight=True)
+            _draw_bitmap_text(
+                network_stats_bitmap,
+                chart_loading_font,
+                pct_txt,
+                62 - pct_w,
+                row_y,
+                STATS_GREEN if pct >= 0 else STATS_RED,
+                tight=True,
+            )
+
+
 def render_network_stats(mode):
     """Render the active network-stats screen into the shared bitmap when changed."""
     global network_stats_render_key
@@ -3104,6 +4098,40 @@ def render_network_stats(mode):
     elif mode == "all time high":
         ath_price = _active_ath_price(time.monotonic())
         render_key = ("all time high", ath_price)
+    elif mode == "us debt":
+        render_key = ("us debt", us_debt_data)
+    elif mode == "btc gold":
+        gold_spot = gold_data[0] if gold_data else None
+        render_key = ("btc gold", last_displayed_btc_price, gold_spot, last_displayed_block_height)
+    elif mode == "btc history table":
+        render_key = (
+            "btc history table",
+            last_displayed_btc_price,
+            tuple(sorted(btc_historical_prices.items())) if btc_historical_prices else None,
+        )
+    elif mode == "btc gold history":
+        avail_years = _available_btc_gold_history_years(btc_historical_prices, gold_data)
+        active_year = (
+            avail_years[btc_gold_history_cycle_idx % len(avail_years)]
+            if avail_years
+            else None
+        )
+        render_key = (
+            "btc gold history",
+            active_year,
+            last_displayed_btc_price,
+            gold_data[0] if gold_data else None,
+            btc_historical_prices.get(active_year) if (btc_historical_prices and active_year) else None,
+        )
+    elif mode == "supply":
+        render_key = ("supply", last_displayed_block_height)
+    elif mode == "sats usd":
+        render_key = (
+            "sats usd",
+            last_displayed_btc_price,
+            btc_historical_prices.get(1) if btc_historical_prices else None,
+            btc_historical_prices.get(4) if btc_historical_prices else None,
+        )
     else:
         return
     if render_key == network_stats_render_key:
@@ -3124,23 +4152,38 @@ def render_network_stats(mode):
         render_lightning_screen(lightning_data)
     elif mode == "all time high":
         render_ath_screen(ath_price)
+    elif mode == "us debt":
+        render_us_debt_screen(us_debt_data)
+    elif mode == "btc gold":
+        render_btc_gold_screen(last_displayed_btc_price, gold_data, last_displayed_block_height)
+    elif mode == "btc history table":
+        render_btc_price_history_screen(last_displayed_btc_price, btc_historical_prices)
+    elif mode == "btc gold history":
+        if active_year is not None:
+            render_btc_gold_history_screen(
+                last_displayed_btc_price, btc_historical_prices, gold_data, active_year
+            )
+    elif mode == "supply":
+        render_supply_screen(last_displayed_block_height)
+    elif mode == "sats usd":
+        render_sats_usd_screen(last_displayed_btc_price, btc_historical_prices)
     network_stats_render_key = render_key
 
 
 def update_display_mode(current_time):
     global display_mode, display_mode_started, fear_greed_visible, chart_visible
-    global network_stats_visible, ath_pending_interrupt
+    global network_stats_visible, ath_pending_interrupt, btc_gold_history_cycle_idx
 
     gauge_ready = FEAR_GREED_ENABLED and fear_greed_value is not None
     chart_ready = conf_display_chart_enabled and (
         price_chart_count > 0
         or PRICE_CHART_PHOTO_MODE and len(PRICE_CHART_PHOTO_PRICES) > 0
     )
-    halving_ready = (
-        HALVING_ENABLED
-        and last_displayed_block_height is not None
-        and last_displayed_block_height > 0
+    btc_price_ok = _parse_displayed_price_float(last_displayed_btc_price) is not None
+    block_height_ok = (
+        last_displayed_block_height is not None and last_displayed_block_height > 0
     )
+    halving_ready = HALVING_ENABLED and block_height_ok
     mempool_ready = MEMPOOL_ENABLED and mempool_fees is not None
     difficulty_ready = DIFFICULTY_ENABLED and difficulty_data is not None
     history_ready = get_today_btc_history_event() is not None
@@ -3148,11 +4191,42 @@ def update_display_mode(current_time):
     hashrate_ready = HASHRATE_ENABLED and hashrate_data is not None
     lightning_ready = LIGHTNING_ENABLED and lightning_data is not None
     ath_ready = _active_ath_price(current_time) is not None
+    us_debt_ready = US_DEBT_ENABLED and us_debt_data is not None and us_debt_data[0] is not None
+    btc_gold_ready = (
+        BTC_GOLD_ENABLED
+        and btc_price_ok
+        and gold_data is not None
+        and gold_data[0] is not None
+        and gold_data[0] > 0
+    )
+    btc_price_history_ready = (
+        BTC_PRICE_HISTORY_ENABLED
+        and btc_price_ok
+        and bool(btc_historical_prices)
+    )
+    btc_gold_history_ready = (
+        BTC_GOLD_HISTORY_ENABLED
+        and btc_price_ok
+        and gold_data is not None
+        and gold_data[0] is not None
+        and gold_data[0] > 0
+        and len(_available_btc_gold_history_years(btc_historical_prices, gold_data)) > 0
+    )
+    supply_ready = SUPPLY_ENABLED and block_height_ok
+    sats_usd_ready = SATS_USD_ENABLED and btc_price_ok
 
+    # Thematic 4-chapter order:
+    # 1. Celebrations -> 2. Market & Price -> 3. Sound Money & Macro -> 4. Network & Milestones
     feature_schedule = (
         ("all time high", ath_ready, max(int(ATH_SHOW_FOR), 1)),
         ("24h chart", chart_ready, max(int(conf_display_chart_duration), 1)),
         ("fear & greed", gauge_ready, max(int(FEAR_GREED_SHOW_FOR), 1)),
+        ("btc history table", btc_price_history_ready, max(int(BTC_PRICE_HISTORY_SHOW_FOR), 1)),
+        ("sats usd", sats_usd_ready, max(int(SATS_USD_SHOW_FOR), 1)),
+        ("btc gold", btc_gold_ready, max(int(BTC_GOLD_SHOW_FOR), 1)),
+        ("btc gold history", btc_gold_history_ready, max(int(BTC_GOLD_HISTORY_SHOW_FOR), 1)),
+        ("us debt", us_debt_ready, max(int(US_DEBT_SHOW_FOR), 1)),
+        ("supply", supply_ready, max(int(SUPPLY_SHOW_FOR), 1)),
         ("halving", halving_ready, max(int(HALVING_SHOW_FOR), 1)),
         ("block 1m", block_1m_ready, max(int(BLOCK_1M_SHOW_FOR), 1)),
         ("mempool", mempool_ready, max(int(MEMPOOL_SHOW_FOR), 1)),
@@ -3165,7 +4239,8 @@ def update_display_mode(current_time):
         duration for _, ready, duration in feature_schedule if ready
     )
     dashboard_duration = max(
-        int(FEAR_GREED_SHOW_EVERY) - total_feature_duration, 1
+        int(FEAR_GREED_SHOW_EVERY) - total_feature_duration,
+        max(int(DASHBOARD_MIN_SHOW_FOR), 1),
     )
     elapsed = current_time - display_mode_started
     next_mode = display_mode
@@ -3201,6 +4276,8 @@ def update_display_mode(current_time):
             next_mode = "dashboard"
 
     if next_mode != display_mode:
+        if display_mode == "btc gold history":
+            btc_gold_history_cycle_idx += 1
         display_mode = next_mode
         display_mode_started = current_time
         fear_greed_visible = display_mode == "fear & greed"
@@ -3214,6 +4291,12 @@ def update_display_mode(current_time):
             "hashrate",
             "lightning",
             "all time high",
+            "us debt",
+            "btc gold",
+            "btc history table",
+            "btc gold history",
+            "supply",
+            "sats usd",
         )
         if fear_greed_visible:
             render_fear_greed_gauge()
@@ -3415,10 +4498,17 @@ while True:
             if btc_price != last_displayed_btc_price:
                 matrixportal.set_text(f"{btc_price}", PRICE_TEXT_INDEX)
                 last_displayed_btc_price = btc_price
+                if display_mode in (
+                    "btc gold",
+                    "btc history table",
+                    "btc gold history",
+                    "sats usd",
+                ):
+                    render_network_stats(display_mode)
             if block_height != last_displayed_block_height:
                 matrixportal.set_text(f"{block_height}", BLOCKHEIGHT_TEXT_INDEX)
                 last_displayed_block_height = block_height
-                if display_mode in ("halving", "block 1m"):
+                if display_mode in ("halving", "block 1m", "supply"):
                     render_network_stats(display_mode)
             if conf_display_enable_moscow_time:
                 if moscow_time != last_displayed_moscow_time:
@@ -3448,6 +4538,9 @@ while True:
     update_hashrate_stats(current_time)
     update_lightning_stats(current_time)
     update_btc_ath(current_time)
+    update_us_debt_stats(current_time)
+    update_gold_stats(current_time)
+    update_btc_historical_prices(current_time)
     update_night_dimming(current_time)
     current_time = time.monotonic()
     update_display_mode(current_time)
