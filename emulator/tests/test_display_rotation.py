@@ -1342,6 +1342,13 @@ class NetworkModesTests(unittest.TestCase):
         self.assertTrue(pixels)
         # No gray divider line under LIGHTNING header
         self.assertNotIn(fw["STATS_DIM"], pixels.values())
+        # Capacity occupies y=9..14, 3px gap at y=15..17, NODES at y=18..22, 2px gap at y=23..24, CHANS at y=25..29
+        cap_rows = {y for (x, y), c in pixels.items() if x >= 19 and c == fw["STATS_WHITE"]}
+        nodes_rows = {y for (x, y), c in pixels.items() if x >= 19 and c == fw["STATS_CYAN"]}
+        chans_rows = {y for (x, y), c in pixels.items() if x >= 19 and c == fw["STATS_GREEN"]}
+        self.assertEqual((min(cap_rows), max(cap_rows)), (9, 14))
+        self.assertEqual((min(nodes_rows), max(nodes_rows)), (18, 22))
+        self.assertEqual((min(chans_rows), max(chans_rows)), (25, 29))
         self.assertEqual(fw["_format_compact_count"](16230), "16.2K")
         self.assertEqual(fw["_format_compact_count"](950), "950")
 

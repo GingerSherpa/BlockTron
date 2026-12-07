@@ -2773,7 +2773,7 @@ def render_lightning_screen(ln_data):
     )
     nodes_text = "{} NODES".format(_format_compact_count(nodes))
     _draw_bitmap_text(
-        network_stats_bitmap, chart_loading_font, nodes_text, 19, 17, STATS_CYAN, tight=True
+        network_stats_bitmap, chart_loading_font, nodes_text, 19, 18, STATS_CYAN, tight=True
     )
     chans_text = "{} CHANS".format(_format_compact_count(chans))
     _draw_bitmap_text(
