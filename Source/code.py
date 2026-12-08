@@ -195,6 +195,7 @@ OBITUARY_REFRESH_INTERVAL = 21600 # Refresh a fresh batch of obituaries every 6 
 OBITUARY_MIN_BATCH_REFRESH = 1800 # Min seconds between fresh-year fetches once a batch is exhausted
 OBITUARY_FIRST_YEAR = 2010
 OBITUARY_API_URL = "https://bitcoindeaths.com/api/obituaries"
+OBITUARY_STATS_URL = "https://bitcoindeaths.com/bitcoin-obituaries-stats.json"
 OBITUARY_FALLBACK_API_URL = "https://bitcoinsdead.com/api/stats"
 
 MONTH_ABBR = (
@@ -663,6 +664,7 @@ btc_historical_prices = None
 last_btc_history_price_fetch = None
 btc_gold_history_cycle_idx = 0
 obituary_total = None
+obituary_year_counts = None
 obituary_pool = []
 obituary_active = None
 obituary_shown_count = 0
@@ -4229,7 +4231,8 @@ def _select_obituary_ticker_text(record):
     """Smart Hybrid selector: full quote if <= OBITUARY_QUOTE_MAX_CHARS, else title."""
     if not record:
         return ""
-    _, _, _, title, quote = record
+    title = record[3]
+    quote = record[4]
     if quote and len(quote) <= OBITUARY_QUOTE_MAX_CHARS:
         return quote
     if title:
@@ -4299,15 +4302,43 @@ def _truncate_obituary_static_text(font, text, max_width=60):
     return ""
 
 
-def _parse_obituary_bitcoindeaths(payload):
+def _parse_obituary_year_counts(payload):
+    """Parse bitcoindeaths.com stats JSON -> {year: count} dict for chronological IDs."""
+    if not isinstance(payload, dict):
+        return None
+    by_year = payload.get("obituariesByYear")
+    if not isinstance(by_year, dict):
+        return None
+    counts = {}
+    for year_key, raw_count in by_year.items():
+        if isinstance(raw_count, bool):
+            continue
+        try:
+            year_int = int(year_key)
+            count_int = int(raw_count)
+        except (ValueError, TypeError):
+            continue
+        if year_int >= OBITUARY_FIRST_YEAR and count_int > 0:
+            counts[year_int] = count_int
+    return counts if counts else None
+
+
+def _parse_obituary_bitcoindeaths(payload, start_num=None, step=1):
     """Parse bitcoindeaths.com /api/obituaries payload -> (total_count, records)."""
     if not isinstance(payload, dict):
         return None
     raw_records = payload.get("records")
     if not isinstance(raw_records, list) or not raw_records:
         return None
+    total_raw = payload.get("totalObituaries")
+    if total_raw is None or isinstance(total_raw, bool):
+        total_raw = payload.get("matched") or len(raw_records)
+    try:
+        total = max(int(total_raw), len(raw_records))
+    except (ValueError, TypeError):
+        total = len(raw_records)
     parsed = []
-    for item in raw_records:
+    for idx, item in enumerate(raw_records):
         if not isinstance(item, dict):
             continue
         iso_date = item.get("statementDate") or item.get("archiveRecordDate") or ""
@@ -4328,16 +4359,15 @@ def _parse_obituary_bitcoindeaths(payload):
         quote = _normalize_obituary_text(item.get("quote") or "")
         if not (publisher or title or quote):
             continue
-        parsed.append((date_label, price_usd, publisher, title, quote))
+        obit_num = None
+        if start_num is not None:
+            candidate_num = start_num + idx * step
+            if 1 <= candidate_num <= total:
+                obit_num = candidate_num
+        parsed.append((date_label, price_usd, publisher, title, quote, obit_num))
     if not parsed:
         return None
-    total_raw = payload.get("totalObituaries")
-    if total_raw is None or isinstance(total_raw, bool):
-        total_raw = payload.get("matched") or len(parsed)
-    try:
-        total = max(int(total_raw), len(parsed))
-    except (ValueError, TypeError):
-        total = len(parsed)
+    total = max(total, len(parsed))
     return (total, parsed)
 
 
@@ -4345,19 +4375,35 @@ def _parse_obituary_bitcoinsdead(payload):
     """Parse bitcoinsdead.com /api/stats fallback payload -> (total_count, records)."""
     if not isinstance(payload, dict):
         return None
+    total_raw = payload.get("count")
+    try:
+        total = (
+            int(total_raw)
+            if total_raw is not None and not isinstance(total_raw, bool)
+            else 0
+        )
+    except (ValueError, TypeError):
+        total = 0
+    # Order ranked entries before biggestComeback so dedup keeps known IDs
     candidates = []
-    for key in ("latest", "first", "biggestComeback"):
-        entry = payload.get(key)
-        if isinstance(entry, dict):
-            candidates.append(entry)
+    latest_entry = payload.get("latest")
+    if isinstance(latest_entry, dict):
+        candidates.append((latest_entry, total if total > 0 else None))
     recent = payload.get("recent")
     if isinstance(recent, list):
-        for entry in recent:
+        for idx, entry in enumerate(recent):
             if isinstance(entry, dict):
-                candidates.append(entry)
+                rank = (total - idx) if (total > 0 and (total - idx) >= 1) else None
+                candidates.append((entry, rank))
+    first_entry = payload.get("first")
+    if isinstance(first_entry, dict):
+        candidates.append((first_entry, 1))
+    comeback_entry = payload.get("biggestComeback")
+    if isinstance(comeback_entry, dict):
+        candidates.append((comeback_entry, None))
     parsed = []
     seen = set()
-    for item in candidates:
+    for item, rank in candidates:
         date_label = _format_obituary_date(item.get("date") or "")
         price_raw = item.get("priceAtDeathUsd")
         if not date_label or price_raw is None or isinstance(price_raw, bool):
@@ -4378,19 +4424,17 @@ def _parse_obituary_bitcoinsdead(payload):
         if dedup_key in seen:
             continue
         seen.add(dedup_key)
-        parsed.append((date_label, price_usd, publisher, title, ""))
+        parsed.append((date_label, price_usd, publisher, title, "", rank))
     if not parsed:
         return None
-    total_raw = payload.get("count")
-    try:
-        total = max(int(total_raw), len(parsed)) if total_raw is not None and not isinstance(total_raw, bool) else len(parsed)
-    except (ValueError, TypeError):
-        total = len(parsed)
+    total = max(total, len(parsed))
     return (total, parsed)
 
 
 def fetch_obituary_batch():
     """Fetch a small random-year batch of Bitcoin obituaries (primary + fallback)."""
+    global obituary_year_counts
+
     def _fetch_json(url):
         response = None
         try:
@@ -4409,28 +4453,67 @@ def fetch_obituary_batch():
                 except Exception:
                     pass
 
-    try:
-        cur_year = get_local_time_struct().tm_year
-    except Exception:
-        cur_year = 2026
-    max_year = cur_year if cur_year >= 2024 else 2026
-    if max_year < OBITUARY_FIRST_YEAR:
-        max_year = OBITUARY_FIRST_YEAR
+    # Fetch lightweight per-year counts (~3.4 KB) so every obituary gets its exact #N/total ID
+    stats_counts = _parse_obituary_year_counts(_fetch_json(OBITUARY_STATS_URL))
+    if stats_counts is not None:
+        obituary_year_counts = stats_counts
 
-    year = random.randint(OBITUARY_FIRST_YEAR, max_year)
+    if obituary_year_counts:
+        valid_years = sorted(obituary_year_counts.keys())
+        year = valid_years[random.randint(0, len(valid_years) - 1)]
+    else:
+        try:
+            cur_year = get_local_time_struct().tm_year
+        except Exception:
+            cur_year = 2026
+        max_year = cur_year if cur_year >= 2024 else 2026
+        if max_year < OBITUARY_FIRST_YEAR:
+            max_year = OBITUARY_FIRST_YEAR
+        year = random.randint(OBITUARY_FIRST_YEAR, max_year)
+
     sort_order = "newest" if random.randint(0, 1) == 0 else "oldest"
     year_url = "{}?year={}&sort={}&limit=10".format(
         OBITUARY_API_URL, year, sort_order
     )
-    parsed = _parse_obituary_bitcoindeaths(_fetch_json(year_url))
-    if parsed is not None:
-        return parsed
+    year_payload = _fetch_json(year_url)
+    if isinstance(year_payload, dict):
+        start_num = None
+        step = -1 if sort_order == "newest" else 1
+        if obituary_year_counts and year in obituary_year_counts:
+            prior = sum(c for y, c in obituary_year_counts.items() if y < year)
+            if sort_order == "oldest":
+                start_num = prior + 1
+            else:
+                matched_raw = year_payload.get("matched")
+                try:
+                    year_len = (
+                        int(matched_raw)
+                        if matched_raw is not None and not isinstance(matched_raw, bool)
+                        else obituary_year_counts[year]
+                    )
+                except (ValueError, TypeError):
+                    year_len = obituary_year_counts[year]
+                start_num = prior + year_len
+        parsed = _parse_obituary_bitcoindeaths(year_payload, start_num=start_num, step=step)
+        if parsed is not None:
+            return parsed
 
     # Retry without year filter if the sampled year returned empty
     latest_url = "{}?sort=newest&limit=10".format(OBITUARY_API_URL)
-    parsed = _parse_obituary_bitcoindeaths(_fetch_json(latest_url))
-    if parsed is not None:
-        return parsed
+    latest_payload = _fetch_json(latest_url)
+    if isinstance(latest_payload, dict):
+        total_raw = latest_payload.get("totalObituaries")
+        try:
+            latest_start = (
+                int(total_raw)
+                if total_raw is not None and not isinstance(total_raw, bool)
+                else None
+            )
+        except (ValueError, TypeError):
+            latest_start = None
+        parsed = _parse_obituary_bitcoindeaths(latest_payload, start_num=latest_start, step=-1)
+        if parsed is not None:
+            return parsed
 
     # Fallback to bitcoinsdead.com/api/stats
     return _parse_obituary_bitcoinsdead(_fetch_json(OBITUARY_FALLBACK_API_URL))
@@ -4534,25 +4617,60 @@ def render_obituary_screen(record, total_count=None):
     if network_stats_bitmap is None or record is None:
         return
     network_stats_bitmap.fill(0)
-    date_label, price_usd, publisher, _, _ = record
+    date_label = record[0]
+    price_usd = record[1]
+    publisher = record[2]
+    obit_num = record[5] if len(record) > 5 else None
 
-    # Row 1 (y=1..5): OBITUARY left, symmetrical #total right
-    _draw_bitmap_text(
-        network_stats_bitmap, chart_loading_font, "OBITUARY", 2, 1, STATS_WHITE, tight=True
-    )
-    if total_count is not None and total_count > 0:
-        num_str = str(int(total_count))
-        num_w, _ = _measure_bitmap_text(chart_loading_font, num_str, tight=True)
-        start_x = 62 - (5 + 1 + num_w)
+    # Row 1 (y=1..5): OBIT #N/total when ID known; OBITUARIES: total fallback otherwise
+    has_total = total_count is not None and total_count > 0
+    has_id = obit_num is not None and obit_num > 0 and has_total
+    if has_id:
+        _draw_bitmap_text(
+            network_stats_bitmap, chart_loading_font, "OBIT", 2, 1, STATS_WHITE, tight=True
+        )
+        id_str = str(int(obit_num))
+        total_suffix = "/" + str(int(total_count))
+        id_w, _ = _measure_bitmap_text(chart_loading_font, id_str, tight=True)
+        suffix_w, _ = _measure_bitmap_text(chart_loading_font, total_suffix, tight=True)
+        start_x = max(18, 62 - (5 + 1 + id_w + 1 + suffix_w))
         _draw_macro_icon(network_stats_bitmap, "obituary_hash", start_x, 1)
         _draw_bitmap_text(
             network_stats_bitmap,
             chart_loading_font,
-            num_str,
+            id_str,
             start_x + 6,
             1,
             STATS_RED,
             tight=True,
+        )
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            total_suffix,
+            start_x + 6 + id_w + 1,
+            1,
+            STATS_DIM,
+            tight=True,
+        )
+    elif has_total:
+        _draw_bitmap_text(
+            network_stats_bitmap, chart_loading_font, "OBITUARIES:", 2, 1, STATS_WHITE, tight=True
+        )
+        num_str = str(int(total_count))
+        num_w, _ = _measure_bitmap_text(chart_loading_font, num_str, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            num_str,
+            max(40, 62 - num_w),
+            1,
+            STATS_RED,
+            tight=True,
+        )
+    else:
+        _draw_bitmap_text(
+            network_stats_bitmap, chart_loading_font, "OBITUARY", 2, 1, STATS_WHITE, tight=True
         )
 
     # Row 2 (y=8..15): Centered 5x8 orange hero price on obituary date

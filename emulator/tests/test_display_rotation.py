@@ -43,7 +43,8 @@ FUNCTIONS = {
     "_normalize_obituary_text", "_format_obituary_date", "_format_obituary_price",
     "_select_obituary_ticker_text", "_obituary_ticker_segments",
     "_measure_obituary_ticker_width", "_obituary_screen_duration",
-    "_truncate_obituary_static_text", "_parse_obituary_bitcoindeaths",
+    "_truncate_obituary_static_text", "_parse_obituary_year_counts",
+    "_parse_obituary_bitcoindeaths",
     "_parse_obituary_bitcoinsdead", "fetch_obituary_batch",
     "_pick_next_obituary", "update_obituary_data",
     "_draw_obituary_ticker_band", "render_obituary_screen",
@@ -90,7 +91,7 @@ STATE_NAMES = {
     "gold_data", "last_gold_fetch",
     "btc_historical_prices", "last_btc_history_price_fetch",
     "btc_gold_history_cycle_idx",
-    "obituary_total", "obituary_pool", "obituary_active",
+    "obituary_total", "obituary_year_counts", "obituary_pool", "obituary_active",
     "obituary_shown_count", "last_obituary_fetch", "obituary_ticker_last_x",
     "network_stats_visible", "network_stats_render_key",
     "network_stats_bitmap", "network_stats_palette", "network_stats_grid",
@@ -2013,6 +2014,21 @@ class BitcoinObituariesTests(unittest.TestCase):
 
     def test_parse_primary_bitcoindeaths_and_fallback_bitcoinsdead(self):
         fw = self.firmware
+        self.assertEqual(
+            fw["_parse_obituary_year_counts"]({
+                "obituariesByYear": {
+                    "2010": 1,
+                    "2011": 7,
+                    "2012": 0,
+                    "2009": 3,
+                    "bad": 5,
+                    "2013": True,
+                }
+            }),
+            {2010: 1, 2011: 7},
+        )
+        self.assertIsNone(fw["_parse_obituary_year_counts"]({"obituariesByYear": {}}))
+
         primary_payload = {
             "totalObituaries": 515,
             "records": [
@@ -2037,8 +2053,11 @@ class BitcoinObituariesTests(unittest.TestCase):
         self.assertEqual(len(records), 1)
         self.assertEqual(
             records[0],
-            ("DEC 04 2013", 1147.25, "BLOOMBERG", "GREENSPAN SAYS BITCOIN A BUBBLE", "IT'S A BUBBLE."),
+            ("DEC 04 2013", 1147.25, "BLOOMBERG", "GREENSPAN SAYS BITCOIN A BUBBLE", "IT'S A BUBBLE.", None),
         )
+
+        parsed_ranked = fw["_parse_obituary_bitcoindeaths"](primary_payload, start_num=30, step=-1)
+        self.assertEqual(parsed_ranked[1][0][5], 30)
 
         fallback_payload = {
             "count": 517,
@@ -2060,18 +2079,98 @@ class BitcoinObituariesTests(unittest.TestCase):
                     "publication": "Fox Business",
                     "headline": "A Worthless Digital Asset",
                     "priceAtDeathUsd": 65616.64,
-                }
+                },
+                {
+                    "date": "2026-06-10",
+                    "publication": "Forbes",
+                    "headline": "Another Death",
+                    "priceAtDeathUsd": 64000.0,
+                },
             ],
+            "biggestComeback": {
+                "date": "2011-06-20",
+                "publication": "Wired",
+                "headline": "Rise And Fall",
+                "priceAtDeathUsd": 17.51,
+            },
         }
         fb = fw["_parse_obituary_bitcoinsdead"](fallback_payload)
         self.assertIsNotNone(fb)
         fb_total, fb_records = fb
         self.assertEqual(fb_total, 517)
-        # Duplicate between latest and recent is deduplicated
-        self.assertEqual(len(fb_records), 2)
+        # Duplicate between latest and recent[0] is deduplicated, preserving ranked IDs
+        self.assertEqual(len(fb_records), 4)
+        self.assertEqual([r[5] for r in fb_records], [517, 516, 1, None])
+
+    def test_fetch_computes_exact_chronological_ids_from_year_counts(self):
+        fw = self.firmware
+        stats_payload = {
+            "totalObituaries": 515,
+            "obituariesByYear": {"2010": 1, "2011": 7, "2013": 24},
+        }
+        year_records = [
+            {
+                "title": "First Entry",
+                "quote": "Quote one.",
+                "publication": "Bloomberg",
+                "statementDate": "2013-12-04",
+                "bitcoinPriceUsd": 1147.25,
+            },
+            {
+                "title": "Second Entry",
+                "quote": "Quote two.",
+                "publication": "Forbes",
+                "statementDate": "2013-11-27",
+                "bitcoinPriceUsd": 948.41,
+            },
+        ]
+
+        def make_url_router(year_override=None):
+            def _get(url, timeout=8):
+                resp = Mock(status_code=200)
+                if url == fw["OBITUARY_STATS_URL"]:
+                    resp.json.return_value = stats_payload
+                elif "year=" in url:
+                    resp.json.return_value = (
+                        year_override
+                        if year_override is not None
+                        else {"totalObituaries": 515, "matched": 24, "records": year_records}
+                    )
+                else:
+                    resp.json.return_value = {"totalObituaries": 515, "records": year_records}
+                return resp
+            return _get
+
+        # Pick valid_years[2] -> 2013 (prior = 1 + 7 = 8), sort="oldest" (randint=1) -> #9, #10
+        fw["matrixportal"].network.requests.get.side_effect = make_url_router()
+        orig_randint = fw["random"].randint
+        try:
+            seq = iter([2, 1])
+            fw["random"].randint = lambda a, b: next(seq)
+            total, records = fw["fetch_obituary_batch"]()
+            self.assertEqual(total, 515)
+            self.assertEqual([r[5] for r in records], [9, 10])
+
+            # Pick valid_years[2] -> 2013 (prior = 8, matched = 24), sort="newest" (randint=0) -> #32, #31
+            seq = iter([2, 0])
+            fw["random"].randint = lambda a, b: next(seq)
+            total, records = fw["fetch_obituary_batch"]()
+            self.assertEqual([r[5] for r in records], [32, 31])
+
+            # If year query returns empty, unfiltered latest fallback uses #515, #514
+            fw["matrixportal"].network.requests.get.side_effect = make_url_router(
+                year_override={"totalObituaries": 515, "matched": 0, "records": []}
+            )
+            seq = iter([2, 0])
+            fw["random"].randint = lambda a, b: next(seq)
+            total, records = fw["fetch_obituary_batch"]()
+            self.assertEqual([r[5] for r in records], [515, 514])
+        finally:
+            fw["random"].randint = orig_randint
 
     def test_fetch_fallback_chain_and_batch_refresh_policy(self):
         fw = self.firmware
+        stats_fail_resp = Mock(status_code=503)
         empty_year_resp = Mock(status_code=200)
         empty_year_resp.json.return_value = {"totalObituaries": 515, "records": []}
         fail_resp = Mock(status_code=503)
@@ -2086,6 +2185,7 @@ class BitcoinObituariesTests(unittest.TestCase):
             },
         }
         fw["matrixportal"].network.requests.get.side_effect = [
+            stats_fail_resp,
             empty_year_resp,
             fail_resp,
             fallback_resp,
@@ -2094,16 +2194,23 @@ class BitcoinObituariesTests(unittest.TestCase):
         self.assertEqual(fw["obituary_total"], 517)
         self.assertEqual(len(fw["obituary_pool"]), 1)
         self.assertIsNotNone(fw["obituary_active"])
-        self.assertEqual(fw["matrixportal"].network.requests.get.call_count, 3)
+        self.assertEqual(fw["obituary_active"][5], 517)
+        self.assertEqual(fw["matrixportal"].network.requests.get.call_count, 4)
 
         # Should not refetch before 6h if batch not exhausted
         fw["update_obituary_data"](100 + 600)
-        self.assertEqual(fw["matrixportal"].network.requests.get.call_count, 3)
+        self.assertEqual(fw["matrixportal"].network.requests.get.call_count, 4)
 
         # Once batch is exhausted and OBITUARY_MIN_BATCH_REFRESH has elapsed, fetches fresh batch
+        stats_ok_resp = Mock(status_code=200)
+        stats_ok_resp.json.return_value = {
+            "totalObituaries": 518,
+            "obituariesByYear": {"2026": 44},
+        }
         primary_resp = Mock(status_code=200)
         primary_resp.json.return_value = {
             "totalObituaries": 518,
+            "matched": 44,
             "records": [
                 {
                     "title": "Bitcoin Is Over",
@@ -2114,11 +2221,13 @@ class BitcoinObituariesTests(unittest.TestCase):
                 }
             ],
         }
-        fw["matrixportal"].network.requests.get.side_effect = [primary_resp]
+        fw["matrixportal"].network.requests.get.side_effect = [stats_ok_resp, primary_resp]
         fw["obituary_shown_count"] = len(fw["obituary_pool"])
         fw["update_obituary_data"](100 + fw["OBITUARY_MIN_BATCH_REFRESH"])
         self.assertEqual(fw["obituary_total"], 518)
         self.assertEqual(fw["obituary_shown_count"], 0)
+        self.assertEqual(fw["obituary_year_counts"], {2026: 44})
+        self.assertIn(fw["obituary_pool"][0][5], (1, 44))
 
     def test_render_ticker_stepping_static_fallback_and_non_religious_headstone(self):
         fw = self.firmware
@@ -2128,6 +2237,7 @@ class BitcoinObituariesTests(unittest.TestCase):
             "BLOOMBERG",
             "GREENSPAN SAYS BITCOIN A BUBBLE",
             "IT'S A BUBBLE. YOU HAVE TO REALLY STRETCH YOUR IMAGINATION.",
+            35,
         )
         fw["obituary_total"] = 515
         fw["obituary_pool"] = [rec]
@@ -2135,15 +2245,23 @@ class BitcoinObituariesTests(unittest.TestCase):
         fw["display_mode"] = "obituaries"
         fw["display_mode_started"] = 100.0
 
-        # Ticker enabled (default)
+        # Ticker enabled (default), individual ID known -> OBIT #35/515 (white, red, gray)
         fw["OBITUARY_QUOTE_TICKER_ENABLED"] = True
         fw["render_network_stats"]("obituaries")
         pixels = fw["network_stats_bitmap"].pixels
         self.assertIn(fw["STATS_WHITE"], pixels.values())
         self.assertIn(fw["STATS_RED"], pixels.values())
+        self.assertIn(fw["STATS_DIM"], pixels.values())
         self.assertIn(fw["STATS_ORANGE"], pixels.values())
         self.assertIn(fw["STATS_AMBER"], pixels.values())
         self.assertIn(fw["STATS_CYAN"], pixels.values())
+        header_colors_with_id = {
+            c for (x, y), c in pixels.items() if 1 <= y <= 5 and c != 0
+        }
+        self.assertEqual(
+            header_colors_with_id,
+            {fw["STATS_WHITE"], fw["STATS_RED"], fw["STATS_DIM"]},
+        )
 
         # Snapshot static rows (header y=0..15, footer y=23..31)
         static_before = {
@@ -2167,7 +2285,8 @@ class BitcoinObituariesTests(unittest.TestCase):
         }
         self.assertEqual(static_before, static_after)
 
-        # Static publisher fallback when quote ticker disabled
+        # Fallback header when individual ID is unknown -> OBITUARIES: 515 (white + red, no gray /total)
+        # Also tests static publisher fallback when quote ticker disabled
         fw["OBITUARY_QUOTE_TICKER_ENABLED"] = False
         fw["obituary_active"] = (
             "OCT 15 2010",
@@ -2175,8 +2294,19 @@ class BitcoinObituariesTests(unittest.TestCase):
             "THE UNDERGROUND ECONOMIST ARCHIVE",
             "WHY BITCOIN CAN'T BE A CURRENCY",
             "",
+            None,
         )
         fw["render_network_stats"]("obituaries")
+        header_colors_no_id = {
+            c for (x, y), c in fw["network_stats_bitmap"].pixels.items()
+            if 1 <= y <= 5 and c != 0
+        }
+        self.assertEqual(header_colors_no_id, {fw["STATS_WHITE"], fw["STATS_RED"]})
+        max_white_header_x = max(
+            x for (x, y), c in fw["network_stats_bitmap"].pixels.items()
+            if 1 <= y <= 5 and c == fw["STATS_WHITE"]
+        )
+        self.assertGreater(max_white_header_x, 35)
         self.assertFalse(fw["step_obituary_ticker"](105.0))
         self.assertEqual(fw["_obituary_screen_duration"](fw["obituary_active"]), fw["OBITUARY_SHOW_FOR"])
         band_static = {
