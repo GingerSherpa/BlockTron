@@ -10,6 +10,10 @@ import socketpool
 import wifi
 import rtc
 import errno
+import math
+import displayio
+from array import array
+from adafruit_bitmap_font import bitmap_font
 from adafruit_matrixportal.matrixportal import MatrixPortal
 import storage
 
@@ -63,6 +67,400 @@ MOSCOW_COLOR = 0xFFFFFF
 STATUS_PIXEL_COLOR = 0x00FF00
 TICKER_COLOR = 0x6A0DAD
 TIME_COLOR = 0x6A0DAD
+DASHBOARD_TEXT_COLORS = (
+    (PRICE_TEXT_INDEX, PRICE_COLOR),
+    (BLOCKHEIGHT_TEXT_INDEX, BLOCKHEIGHT_COLOR),
+    (MOSCOW_TEXT_INDEX, MOSCOW_COLOR),
+    (STATUS_PIXEL_INDEX, STATUS_PIXEL_COLOR),
+    (TICKER_TEXT_INDEX, TICKER_COLOR),
+    (TIME_TEXT_INDEX, TIME_COLOR),
+)
+
+# ------------------------- Auto Night Dimming ---------------------------------
+# Optional schedule to automatically lower LED brightness overnight.
+NIGHT_DIM_ENABLED = False       # Set True (or enable via cloud settings) to activate
+NIGHT_DIM_START_HOUR = 23       # Local hour (0-23) when night dimming begins
+NIGHT_DIM_END_HOUR = 7          # Local hour (0-23) when normal brightness resumes
+NIGHT_DIM_LEVEL = 2             # Brightness level (1..10) during night hours
+NIGHT_DIM_CHECK_INTERVAL = 60   # Seconds between night-dim schedule checks
+
+# ------------------------- Network Stats Screens ------------------------------
+# Shared 64x32 bitmap rotates Halving Countdown, Mempool Fees, and Difficulty
+# Adjustment screens alongside the dashboard, 24h chart, and Fear & Greed gauge.
+HALVING_ENABLED = True
+HALVING_SHOW_FOR = 25           # Seconds the halving countdown stays on screen
+HALVING_INTERVAL = 210000       # Blocks per Bitcoin halving epoch
+
+MEMPOOL_ENABLED = True
+MEMPOOL_SHOW_FOR = 20           # Seconds the mempool fees screen stays on screen
+MEMPOOL_REFRESH_INTERVAL = 180  # Seconds between mempool.space fee fetches
+MEMPOOL_FEES_API_URL = "https://mempool.space/api/v1/fees/recommended"
+
+DIFFICULTY_ENABLED = True
+DIFFICULTY_SHOW_FOR = 20        # Seconds the difficulty gauge stays on screen
+DIFFICULTY_REFRESH_INTERVAL = 900  # Seconds between mempool.space difficulty fetches
+DIFFICULTY_API_URL = "https://mempool.space/api/v1/difficulty-adjustment"
+
+STATS_PROGRESS_BAR_TICKS = False  # Set True to show 25%/50%/75% tick marks inside progress bars
+
+STATS_COLORS = (
+    0xFFFFFF,  # 1: white
+    0xFF7A00,  # 2: Bitcoin orange
+    0x00E676,  # 3: green
+    0xFF3030,  # 4: red
+    0xFFD000,  # 5: amber
+    0x38B6FF,  # 6: cyan
+    0x666666,  # 7: dim gray
+)
+STATS_WHITE = 1
+STATS_ORANGE = 2
+STATS_GREEN = 3
+STATS_RED = 4
+STATS_AMBER = 5
+STATS_CYAN = 6
+STATS_DIM = 7
+
+# ------------------------- Bitcoin History ("On This Day") --------------------
+# On matching historic Bitcoin dates, announces the milestone once per cycle for
+# BTC_HISTORY_SHOW_FOR seconds with a custom pixel-art icon, date, and title.
+# On all other days this screen is skipped automatically.
+BTC_HISTORY_ENABLED = True
+BTC_HISTORY_SHOW_FOR = 15         # Seconds the milestone stays on screen per cycle
+BTC_HISTORY_PREVIEW_DATE = None   # Optional (month, day) override, e.g. (5, 22)
+
+BTC_HISTORY_ICON_COLORS = {
+    "W": STATS_WHITE,
+    "O": STATS_ORANGE,
+    "G": STATS_GREEN,
+    "R": STATS_RED,
+    "Y": STATS_AMBER,
+    "C": STATS_CYAN,
+    "D": STATS_DIM,
+}
+
+# 14x15 multi-color pixel-art icons rendered into the shared 64x32 stats bitmap.
+BTC_HISTORY_ICONS = {
+    "pizza": (
+        "....OOOOOO....",
+        "..OOOOOOOOOO..",
+        ".OOYYYYYYYYOO.",
+        ".OYRRYYYYYYYO.",
+        "..YRRYYYYGYY..",
+        "..YYYYYYRRYY..",
+        "...YYYYYRRY...",
+        "...YYYYYYYY...",
+        "....YYRRYY....",
+        "....YYRRYY....",
+        ".....YYYY.....",
+        ".....YYYY.....",
+        "......YY......",
+        "......YY......",
+        ".......Y......",
+    ),
+    "block": (
+        "......YY......",
+        "....YYYYYY....",
+        "..YYYYWWYYYY..",
+        ".YYYYYYYYYYYY.",
+        ".OOYYYYYYYYCC.",
+        ".OOOOYYYYCCCC.",
+        ".OOOOOOCCCCCC.",
+        ".OOOOOOCCCCCC.",
+        ".OOOOOOCCCCCC.",
+        ".OOOOOOCCCCCC.",
+        ".OOOOOOCCCCCC.",
+        "..OOOOOCCCCC..",
+        "....OOOCCC....",
+        "......OC......",
+        "..............",
+    ),
+    "paper": (
+        ".WWWWWWWWW....",
+        ".WWWWWWWWWW...",
+        ".WOOOOOOWWDW..",
+        ".WWWWWWWWDDDW.",
+        ".WDDDDDDWWWWW.",
+        ".WWWWWWWWWWWW.",
+        ".WDDDDDDDDDDW.",
+        ".WWWWWWWWWWWW.",
+        ".WDDDDDDDDDDW.",
+        ".WWWWWWWWWWWW.",
+        ".WDDDDDWWDDWW.",
+        ".WWWWWWWWWWWW.",
+        ".WDDDDDDDDDDW.",
+        ".WWWWWWWWWWWW.",
+        "..............",
+    ),
+    "coin": (
+        "....OOOOOO....",
+        "..OOYYYYYYOO..",
+        ".OYYYWYYWYYYO.",
+        ".OYWWWWWWWYYO.",
+        "OYYYWYYYYWWYYO",
+        "OYYYWYYYYWWYYO",
+        "OYYYWWWWWWYYYO",
+        "OYYYWYYYYWWYYO",
+        "OYYYWYYYYWWYYO",
+        ".OYWWWWWWWYYO.",
+        ".OYYYWYYWYYYO.",
+        "..OOYYYYYYOO..",
+        "....OOOOOO....",
+        "..............",
+        "..............",
+    ),
+    "bolt": (
+        ".........Y....",
+        "........YY....",
+        ".......YYY....",
+        "......YYY.....",
+        ".....YWYY.....",
+        "....YWYY......",
+        "...YYYYYYYYY..",
+        "..YYYYYYYYY...",
+        "......YYYY....",
+        ".....YYYY.....",
+        ".....YYY......",
+        "....YYY.......",
+        "....YY........",
+        "....Y.........",
+        "..............",
+    ),
+    "halving": (
+        ".WWWWWWWWWWWW.",
+        ".WOOOOOOOOOOW.",
+        "..WYYYYYYYYW..",
+        "...WYYYYYYW...",
+        "....WYYYYW....",
+        ".....WYYW.....",
+        "......WW......",
+        ".....WYYW.....",
+        "....W.YY.W....",
+        "...W..YY..W...",
+        "..W..YYYY..W..",
+        ".W.YYYYYYYY.W.",
+        ".WOOOOOOOOOOW.",
+        ".WWWWWWWWWWWW.",
+        "..............",
+    ),
+    "chart": (
+        "..........GGGG",
+        "...........GGG",
+        "..........GGGG",
+        ".........GG..G",
+        "D.......GG....",
+        "D......GG.....",
+        "D..GG.GG......",
+        "D.GGGGGG......",
+        "DGG..GG.......",
+        "DG............",
+        "D.............",
+        "D.............",
+        "DDDDDDDDDDDDDD",
+        "..............",
+        "..............",
+    ),
+    "rocket": (
+        "......RR......",
+        ".....RRRR.....",
+        "....RRRRRR....",
+        "....WWWWWW....",
+        "...WWWCCWWW...",
+        "...WWWCCWWW...",
+        "...WWWWWWWW...",
+        "..RWWWWWWWWR..",
+        ".RRWWWWWWWWRR.",
+        ".RRWWWWWWWWRR.",
+        ".R..DDDDDD..R.",
+        "....OYYYYO....",
+        ".....OYYO.....",
+        "......OO......",
+        "......YY......",
+    ),
+    "sneaker": (
+        "..............",
+        "..............",
+        "..............",
+        "..............",
+        ".OO....O......",
+        ".OO...OOW.....",
+        ".OOOOOOOO.....",
+        ".OOWWOOOOW....",
+        ".OOOOOOOOOOO..",
+        ".OOOOOOOOOOOOO",
+        ".WWWWWWWWWWWWW",
+        "..WWWWWWWWWWW.",
+        "..............",
+        "..............",
+        "..............",
+    ),
+    "diamond_hands": (
+        ".W............",
+        "WWW.CCCCCC....",
+        ".W.CCWWCCCC...",
+        "..CCWWWWCCWC..",
+        "...CCWCCCCC...",
+        "....CCWCCC..W.",
+        ".....CCCC.....",
+        ".Y.Y..CC..Y.Y.",
+        ".YOY......YOY.",
+        "YYOY.Y..Y.YOYY",
+        ".OYOYY..YYOYO.",
+        "..OYYY..YYYO..",
+        "..OYYO..OYYO..",
+        "..OOO....OOO..",
+        "..DDD....DDD..",
+    ),
+    "sprout": (
+        ".GGGG.........",
+        "GGGGGG...GGG..",
+        ".GGGGGG.GGGG..",
+        "....GGGGGG....",
+        "......GG......",
+        ".DDDDDOODDDDD.",
+        ".....OOOO.....",
+        "....OOOOOO....",
+        "...O.OOOO.....",
+        "..O..OOOOO....",
+        ".....OOOO.O...",
+        ".....OOO...O..",
+        "....O.OO......",
+        "......OO......",
+        "......O.......",
+    ),
+    "cake": (
+        "......Y.......",
+        ".....YYY......",
+        ".....OYO......",
+        "......C.......",
+        "....WWWWW.....",
+        "..WWWWWWWWW...",
+        ".WWRWWWWWCWW..",
+        ".WWWWWWWRWWW..",
+        "..OOOOOOOOO...",
+        "..OYOYOYOYO...",
+        "...OYOYOYO....",
+        "...OYOYOYO....",
+        "....OOOOO.....",
+        "..............",
+        "..............",
+    ),
+    "shield": (
+        "..............",
+        "....WWWWWW....",
+        "..WWCCCCCCWW..",
+        ".WWCCCCCCCCWW.",
+        ".WCCCCCCCCCCW.",
+        ".WCCCCCCCYCCW.",
+        ".WCCCCCCYYCCW.",
+        ".WCCYCCYYCCCW.",
+        ".WCCYYYYCCCCW.",
+        "..WCCYYCCCCW..",
+        "..WCCCCCCCCW..",
+        "...WCCCCCCW...",
+        "....WWCCWW....",
+        ".....WWWW.....",
+        "......WW......",
+    ),
+    "faucet": (
+        "..............",
+        "..WWWWWW......",
+        "....DD........",
+        "...WWWW.......",
+        "WWWWWWWWWW....",
+        "WWWWWWWWWWW...",
+        "DDDDDDDDWWW...",
+        "........DWW...",
+        "..............",
+        ".........O....",
+        "........OYO...",
+        ".......OWYYO..",
+        ".......OYYYO..",
+        "........OOO...",
+        "..............",
+    ),
+    "dollar": (
+        "......GG......",
+        "......GG......",
+        "...GGGGGGGG...",
+        "..GWWGGGGGGG..",
+        "..GW..GG..GG..",
+        "..GG..GG......",
+        "...GGGGGGG....",
+        "....GGGGGGG...",
+        "......GG..GG..",
+        "..GG..GG..GG..",
+        "..GGGGGGGGGG..",
+        "...GGGGGGGG...",
+        "......GG......",
+        "......GG......",
+        "..............",
+    ),
+}
+
+# (month, day) -> (date_label, year_str, title_line1, title_line2, detail, icon)
+BTC_HISTORY_EVENTS = {
+    (1, 3):   ("JAN 3",  "2009", "GENESIS",   "BLOCK 0",     "50 BTC",      "block"),
+    (1, 10):  ("JAN 10", "2009", "RUNNING",   "BITCOIN",     "HAL FINNEY",  "sneaker"),
+    (1, 11):  ("JAN 11", "2024", "SPOT ETF",  "NOW TRADING", "11 US ETFS",  "chart"),
+    (1, 12):  ("JAN 12", "2009", "FIRST TX",  "10 BTC",      "SAT TO HAL",  "coin"),
+    (2, 9):   ("FEB 9",  "2011", "BITCOIN",   "HITS $1",     "USD PARITY",  "dollar"),
+    (3, 15):  ("MAR 15", "2018", "LIGHTNING", "MAINNET",     "LND BETA",    "bolt"),
+    (4, 5):   ("APR 5",  "1975", "SATOSHI",   "NAKAMOTO",    "BIRTHDAY",    "cake"),
+    (4, 20):  ("APR 20", "2024", "HALVING 4", "3.125 BTC",   "BLK 840K",    "halving"),
+    (5, 11):  ("MAY 11", "2020", "HALVING 3", "6.25 BTC",    "BLK 630K",    "halving"),
+    (5, 22):  ("MAY 22", "2010", "BITCOIN",   "PIZZA DAY",   "10,000 BTC",  "pizza"),
+    (6, 11):  ("JUN 11", "2010", "BITCOIN",   "FAUCET",      "5 BTC FREE",  "faucet"),
+    (7, 9):   ("JUL 9",  "2016", "HALVING 2", "12.5 BTC",    "BLK 420K",    "halving"),
+    (8, 1):   ("AUG 1",  "2017", "UASF DAY",  "SEGWIT",      "BIP 148",     "shield"),
+    (10, 31): ("OCT 31", "2008", "BITCOIN",   "WHITEPAPER",  "SATOSHI",     "paper"),
+    (11, 14): ("NOV 14", "2021", "TAPROOT",   "UPGRADE",     "BLK 709632",  "sprout"),
+    (11, 28): ("NOV 28", "2012", "HALVING 1", "25 BTC",      "BLK 210K",    "halving"),
+    (12, 4):  ("DEC 4",  "2024", "BITCOIN",   "HITS $100K",  "MILESTONE",   "rocket"),
+    (12, 18): ("DEC 18", "2013", "HODL DAY",  "I AM HODLING", "BITCOINTALK", "diamond_hands"),
+}
+
+# ------------------------- Fear & Greed Gauge ---------------------------------
+# Set FEAR_GREED_ENABLED = True to rotate a Fear & Greed index gauge onto the
+# display alongside the dashboard. Uses CoinMarketCap ("cmc") by default with
+# automatic fallback to Alternative.me ("alternative").
+FEAR_GREED_ENABLED = True
+FEAR_GREED_PHOTO_MODE = False
+FEAR_GREED_SHOW_EVERY = 180  # Seconds from one gauge appearance to the next
+FEAR_GREED_SHOW_FOR = 20  # Seconds the gauge stays on screen each time
+FEAR_GREED_REFRESH_INTERVAL = 900  # Refresh every 15 min (CMC updates intraday)
+FEAR_GREED_SOURCE = "cmc"  # Primary feed: "cmc" (CoinMarketCap) or "alternative"
+FEAR_GREED_FALLBACK_ENABLED = True  # Try secondary feed if primary fails
+FEAR_GREED_CMC_API_URL = (
+    "https://api.coinmarketcap.com/data-api/v3/fear-greed/chart"
+)
+FEAR_GREED_CMC_WINDOW_SECONDS = 172800  # 48h query window for CMC chart endpoint
+FEAR_GREED_API_URL = "https://api.alternative.me/fng/?limit=1"
+FEAR_GREED_FONT = "/fonts/4x6-lean.bdf"
+# (upper bound of band, label, LED color) for each classification band
+FEAR_GREED_ZONES = (
+    (24, "EXTREME FEAR", 0xFF1A1A),
+    (49, "FEAR", 0xFFA000),
+    (74, "GREED", 0x7DFF6A),
+    (100, "EXTREME GREED", 0x00C43A),
+)
+FEAR_GREED_IDLE_DIM_LEVEL = 3  # Brightness (1..10) of the inactive bands
+PRICE_CHART_BUCKET_COUNT = 48
+PRICE_CHART_BUCKET_SECONDS = 1800
+PRICE_CHART_LINE_COLOR = 0xFF4500
+PRICE_CHART_UP_COLOR = 0x00FF66
+PRICE_CHART_DOWN_COLOR = 0xFF3030
+PRICE_CHART_LOADING_COLOR_INDEX = 8
+PRICE_CHART_LOADING_TEXT = "LOADING 24H"
+PRICE_CHART_LOADING_TOP = 26
+PRICE_CHART_PHOTO_MODE = False
+PRICE_CHART_PHOTO_PRICES = (
+    53663, 53690, 53742, 53715, 53808, 53853, 53811, 53764,
+    53802, 53890, 53966, 53928, 54010, 54058, 53977, 53910,
+    53948, 53855, 53792, 53820, 53733, 53788, 53862, 53926,
+    53901, 53982, 54070, 54022, 54108, 54153, 54084, 54013,
+    53976, 54036, 54120, 54194, 54157, 54246, 54312, 54270,
+    54338, 54295, 54211, 54172, 54225, 54188, 54236, 54200,
+)
 # ------------------------- Global Variables -----------------------------------
 
 api_failure_count = 0  # Track failure counts for market data API
@@ -74,16 +472,45 @@ last_gc_check = time.monotonic()
 last_settings_fetch = time.monotonic()
 last_time_update = time.monotonic()
 last_ota_check = time.monotonic()
+last_night_dim_check = None
+last_mempool_fetch = None
+last_difficulty_fetch = None
 current_time_display = "0000"  # Initialize with a default value
+active_dim_level = GLOBAL_DIM_LEVEL
 
 last_displayed_btc_price = None
 last_displayed_block_height = None
 last_displayed_moscow_time = None
 ticker_message = None
+fear_greed_value = None
+last_fear_greed_fetch = None
+fear_greed_visible = False
+mempool_fees = None
+difficulty_data = None
+network_stats_visible = False
+network_stats_render_key = None
+network_stats_bitmap = None
+network_stats_palette = None
+network_stats_grid = None
+display_mode = "dashboard"
+display_mode_started = time.monotonic()
+price_chart_open = array("I", [0] * PRICE_CHART_BUCKET_COUNT)
+price_chart_high = array("I", [0] * PRICE_CHART_BUCKET_COUNT)
+price_chart_low = array("I", [0] * PRICE_CHART_BUCKET_COUNT)
+price_chart_close = array("I", [0] * PRICE_CHART_BUCKET_COUNT)
+price_chart_start = 0
+price_chart_count = 0
+price_chart_bucket_started = None
+price_chart_revision = 0
+price_chart_render_key = None
+price_chart_backfill_attempted = False
+chart_visible = False
 
 api_current_base_url = "https://api.blocktron.io/api:2Pxae5kP/live_data_new"
 api_current_ticker_url = "https://api.blocktron.io/api:2Pxae5kP/live_data_ticker_new"
 api_current_settings_url = "https://api.blocktron.io/api:2Pxae5kP/device/get_settings/"
+# Optional 24h price history backfill endpoint (can also be set via cloud settings)
+api_chart_history_url = ""
 
 # Initialize device_id and api_key with default or empty values
 device_id = "UNKNOWN_DEVICE"
@@ -104,6 +531,10 @@ conf_status_pixel_enabled = True
 conf_display_enable_clock = True
 conf_display_update_pixel_duration = 0.01
 device_button_check_interval = 0.1
+conf_display_chart_enabled = True
+conf_display_chart_style = "line"
+conf_display_chart_fill_enabled = False
+conf_display_chart_duration = 40
 
 # ------------------------- Hardware Setup -------------------------------------
 
@@ -189,6 +620,16 @@ def fetch_cloud_settings():
     global conf_display_enable_clock
     global conf_display_update_pixel_duration
     global device_button_check_interval
+    global conf_display_chart_enabled
+    global conf_display_chart_style
+    global conf_display_chart_fill_enabled
+    global conf_display_chart_duration
+    global api_chart_history_url
+    global NIGHT_DIM_ENABLED
+    global NIGHT_DIM_START_HOUR
+    global NIGHT_DIM_END_HOUR
+    global NIGHT_DIM_LEVEL
+    global BTC_HISTORY_ENABLED
 
     try:
         timed_print(f"Fetching settings from {settings_url}...")
@@ -245,6 +686,58 @@ def fetch_cloud_settings():
             device_button_check_interval = settings_json.get(
                 "device_button_check_interval", device_button_check_interval
             )
+            conf_display_chart_enabled = settings_json.get(
+                "conf_display_chart_enabled", conf_display_chart_enabled
+            )
+            chart_style = str(
+                settings_json.get("conf_display_chart_style", conf_display_chart_style)
+            ).lower()
+            if chart_style in ("line", "candles"):
+                conf_display_chart_style = chart_style
+            chart_fill_enabled = settings_json.get(
+                "conf_display_chart_fill_enabled", conf_display_chart_fill_enabled
+            )
+            if isinstance(chart_fill_enabled, bool):
+                conf_display_chart_fill_enabled = chart_fill_enabled
+            conf_display_chart_duration = settings_json.get(
+                "conf_display_chart_duration", conf_display_chart_duration
+            )
+            chart_history_url = settings_json.get(
+                "api_chart_history_url", api_chart_history_url
+            )
+            if isinstance(chart_history_url, str):
+                api_chart_history_url = chart_history_url.strip()
+            night_dim_enabled = settings_json.get(
+                "conf_display_night_dim_enabled", NIGHT_DIM_ENABLED
+            )
+            if isinstance(night_dim_enabled, bool):
+                NIGHT_DIM_ENABLED = night_dim_enabled
+            night_dim_start = settings_json.get("conf_display_night_dim_start_hour")
+            if (
+                isinstance(night_dim_start, int)
+                and not isinstance(night_dim_start, bool)
+                and 0 <= night_dim_start <= 23
+            ):
+                NIGHT_DIM_START_HOUR = night_dim_start
+            night_dim_end = settings_json.get("conf_display_night_dim_end_hour")
+            if (
+                isinstance(night_dim_end, int)
+                and not isinstance(night_dim_end, bool)
+                and 0 <= night_dim_end <= 23
+            ):
+                NIGHT_DIM_END_HOUR = night_dim_end
+            night_dim_level = settings_json.get("conf_display_night_dim_level")
+            if (
+                isinstance(night_dim_level, int)
+                and not isinstance(night_dim_level, bool)
+                and 1 <= night_dim_level <= 10
+            ):
+                NIGHT_DIM_LEVEL = night_dim_level
+            btc_history_enabled = settings_json.get(
+                "conf_display_btc_history_enabled", BTC_HISTORY_ENABLED
+            )
+            if isinstance(btc_history_enabled, bool):
+                BTC_HISTORY_ENABLED = btc_history_enabled
 
             timed_print("Cloud settings have been updated.")
         else:
@@ -323,6 +816,147 @@ matrixportal.add_text(
     text="",
 )
 
+# ------------------------- Fear & Greed Gauge Setup ---------------------------
+# Gauge geometry, in panel pixels (matches the emulator preview).
+GAUGE_CENTER_X = 32
+GAUGE_CENTER_Y = 23
+GAUGE_OUTER_RADIUS = 22.6
+GAUGE_INNER_RADIUS = 16.4
+GAUGE_NEEDLE_LENGTH = 14
+GAUGE_TEXT_TOP = 26
+GAUGE_HUB = (
+    (31, 21), (32, 21),
+    (30, 22), (31, 22), (32, 22), (33, 22),
+    (31, 23), (32, 23),
+)
+# Palette: 0 black, 1-4 arc bands, 5 white needle/number, 6 active label color
+GAUGE_WHITE_INDEX = 5
+GAUGE_LABEL_INDEX = 6
+
+fear_greed_bitmap = None
+fear_greed_palette = None
+fear_greed_grid = None
+fear_greed_font = None
+
+
+def _gauge_angle(value):
+    return math.pi * (1 - value / 100)
+
+
+def _fear_greed_zone_index(value):
+    for index, zone in enumerate(FEAR_GREED_ZONES):
+        if value <= zone[0]:
+            return index
+    return len(FEAR_GREED_ZONES) - 1
+
+
+def _build_fear_greed_arc():
+    """Draw the four static arc bands once; brightness is set via the palette."""
+    boundaries = [_gauge_angle(edge) for edge in (25, 50, 75)]
+    arc = {}
+    for y in range(GAUGE_CENTER_Y):
+        for x in range(64):
+            dx = x + 0.5 - GAUGE_CENTER_X
+            dy = GAUGE_CENTER_Y - (y + 0.5)
+            radius = math.sqrt(dx * dx + dy * dy)
+            if radius < GAUGE_INNER_RADIUS or radius > GAUGE_OUTER_RADIUS:
+                continue
+            # 1px gaps along each band boundary ray
+            if any(
+                abs(dx * math.sin(edge) - dy * math.cos(edge)) < 0.8
+                for edge in boundaries
+            ):
+                continue
+            theta = math.atan2(dy, dx)
+            arc[(x, y)] = 1 + _fear_greed_zone_index(
+                round(100 * (1 - theta / math.pi))
+            )
+    for (x, y), zone in arc.items():
+        # Drop lone stubs at band corners that blur the zone edges.
+        neighbors = 0
+        for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            if arc.get((nx, ny)) == zone:
+                neighbors += 1
+        if neighbors >= 2:
+            fear_greed_bitmap[x, y] = zone
+
+
+def setup_fear_greed_gauge():
+    global fear_greed_bitmap, fear_greed_palette, fear_greed_grid, fear_greed_font
+    fear_greed_font = chart_loading_font
+    fear_greed_bitmap = displayio.Bitmap(64, 32, 7)
+    fear_greed_palette = displayio.Palette(7)
+    fear_greed_palette[0] = 0x000000
+    fear_greed_palette[GAUGE_WHITE_INDEX] = dim_color(0xFFFFFF, active_dim_level)
+    _build_fear_greed_arc()
+    fear_greed_grid = displayio.TileGrid(
+        fear_greed_bitmap, pixel_shader=fear_greed_palette
+    )
+    fear_greed_grid.hidden = True
+    matrixportal.display.root_group.append(fear_greed_grid)
+    gc.collect()
+
+
+def _update_price_chart_palette(level):
+    if price_chart_palette is None:
+        return
+    price_chart_palette[0] = 0x000000
+    price_chart_palette[1] = dim_color(PRICE_CHART_LINE_COLOR, level)
+    price_chart_palette[2] = dim_color(PRICE_CHART_UP_COLOR, level)
+    price_chart_palette[3] = dim_color(PRICE_CHART_DOWN_COLOR, level)
+    price_chart_palette[4] = dim_color(0xFFFFFF, level)
+    subdued = max(1, round(level * 0.4))
+    for chart_color_index, chart_color in enumerate(
+        (PRICE_CHART_LINE_COLOR, PRICE_CHART_UP_COLOR, PRICE_CHART_DOWN_COLOR)
+    ):
+        price_chart_palette[5 + chart_color_index] = dim_color(chart_color, subdued)
+    price_chart_palette[PRICE_CHART_LOADING_COLOR_INDEX] = dim_color(0xFFFFFF, subdued)
+
+
+def _update_network_stats_palette(level):
+    if network_stats_palette is None:
+        return
+    network_stats_palette[0] = 0x000000
+    for idx, color in enumerate(STATS_COLORS, start=1):
+        dimmed = dim_color(color, level)
+        if idx == STATS_DIM and (dimmed & 0xF0F0F0) == 0:
+            # Keep >= 0x10 per channel so borders and labels stay lit on bit_depth=4 matrices
+            dimmed = 0x181818
+        network_stats_palette[idx] = dimmed
+
+
+def setup_network_stats_display():
+    global network_stats_bitmap, network_stats_palette, network_stats_grid
+    network_stats_bitmap = displayio.Bitmap(64, 32, len(STATS_COLORS) + 1)
+    network_stats_palette = displayio.Palette(len(STATS_COLORS) + 1)
+    _update_network_stats_palette(active_dim_level)
+    network_stats_grid = displayio.TileGrid(
+        network_stats_bitmap, pixel_shader=network_stats_palette
+    )
+    network_stats_grid.hidden = True
+    matrixportal.display.root_group.append(network_stats_grid)
+    gc.collect()
+
+
+chart_loading_font = bitmap_font.load_font(FEAR_GREED_FONT)
+chart_loading_font.load_glyphs("0123456789 +-.,/%~$ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+chart_header_font = bitmap_font.load_font("/fonts/5x8-lean.bdf")
+chart_header_font.load_glyphs("0123456789+-.%$K,")
+price_chart_bitmap = displayio.Bitmap(64, 32, 9)
+price_chart_palette = displayio.Palette(9)
+_update_price_chart_palette(active_dim_level)
+price_chart_grid = displayio.TileGrid(
+    price_chart_bitmap, pixel_shader=price_chart_palette
+)
+price_chart_grid.hidden = True
+matrixportal.display.root_group.append(price_chart_grid)
+
+if FEAR_GREED_ENABLED:
+    setup_fear_greed_gauge()
+
+if HALVING_ENABLED or MEMPOOL_ENABLED or DIFFICULTY_ENABLED:
+    setup_network_stats_display()
+
 # -----------------------------------------------------------------------------
 #                              HELPER FUNCTIONS
 # -----------------------------------------------------------------------------
@@ -330,6 +964,463 @@ def flash_status_pixel():
     matrixportal.set_text(".", STATUS_PIXEL_INDEX)
     time.sleep(conf_display_update_pixel_duration)
     matrixportal.set_text("", STATUS_PIXEL_INDEX)
+
+
+def _chart_index(logical_index):
+    return (price_chart_start + logical_index) % PRICE_CHART_BUCKET_COUNT
+
+
+def _append_chart_bucket(price):
+    global price_chart_start, price_chart_count, price_chart_revision
+
+    if price_chart_count < PRICE_CHART_BUCKET_COUNT:
+        index = _chart_index(price_chart_count)
+        price_chart_count += 1
+    else:
+        price_chart_start = (price_chart_start + 1) % PRICE_CHART_BUCKET_COUNT
+        index = _chart_index(price_chart_count - 1)
+
+    price_chart_open[index] = price
+    price_chart_high[index] = price
+    price_chart_low[index] = price
+    price_chart_close[index] = price
+    price_chart_revision += 1
+
+
+def _reset_chart_history():
+    global price_chart_start, price_chart_count, price_chart_revision
+    price_chart_start = 0
+    price_chart_count = 0
+    price_chart_revision += 1
+
+
+def record_chart_price(price, current_time):
+    global price_chart_bucket_started, price_chart_revision
+
+    if price_chart_count == 0 or price_chart_bucket_started is None:
+        _append_chart_bucket(price)
+        price_chart_bucket_started = current_time
+    else:
+        elapsed = current_time - price_chart_bucket_started
+        completed_buckets = int(elapsed // PRICE_CHART_BUCKET_SECONDS)
+        if completed_buckets > 0:
+            if completed_buckets >= PRICE_CHART_BUCKET_COUNT:
+                _reset_chart_history()
+                _append_chart_bucket(price)
+                price_chart_bucket_started = current_time
+            else:
+                previous_close = price_chart_close[
+                    _chart_index(price_chart_count - 1)
+                ]
+                for bucket_offset in range(completed_buckets):
+                    bucket_price = (
+                        price
+                        if bucket_offset == completed_buckets - 1
+                        else previous_close
+                    )
+                    _append_chart_bucket(bucket_price)
+                price_chart_bucket_started += (
+                    completed_buckets * PRICE_CHART_BUCKET_SECONDS
+                )
+        else:
+            index = _chart_index(price_chart_count - 1)
+            if price != price_chart_close[index]:
+                price_chart_high[index] = max(price_chart_high[index], price)
+                price_chart_low[index] = min(price_chart_low[index], price)
+                price_chart_close[index] = price
+                price_chart_revision += 1
+
+    if chart_visible:
+        render_price_chart()
+
+
+def _chart_x(logical_index, count, capacity):
+    slot = capacity - count + logical_index
+    return 1 + (slot * 61) // (capacity - 1)
+
+
+def _chart_y(price, lowest, span):
+    return 30 - ((price - lowest) * 21) // span
+
+
+def _chart_text_width(text, tight=False):
+    width = 0
+    for character in text:
+        glyph = chart_header_font.get_glyph(ord(character))
+        if glyph is not None:
+            width += (5 if character == "%" else glyph.width) + 1 if tight else glyph.shift_x
+    return max(0, width - 1) if tight else width
+
+
+def _draw_chart_text(text, column, color_index, tight=False):
+    text_top = 0
+    for character in text:
+        glyph = chart_header_font.get_glyph(ord(character))
+        if glyph is not None:
+            text_top = min(text_top, -glyph.height - glyph.dy)
+    for character in text:
+        glyph = chart_header_font.get_glyph(ord(character))
+        if glyph is None:
+            continue
+        custom_percent = tight and character == "%"
+        width = 5 if custom_percent else glyph.width
+        height = 5 if custom_percent else glyph.height
+        top = 0 if custom_percent else -glyph.height - glyph.dy - text_top
+        for row in range(height):
+            for offset in range(width):
+                lit = (
+                    ("10001", "00010", "00100", "01000", "10001")[row][offset] == "1"
+                    if custom_percent else glyph.bitmap[offset, row]
+                )
+                pixel_x = column + offset + (0 if tight else glyph.dx)
+                pixel_y = 1 + top + row
+                if lit and 0 <= pixel_x < 64 and 0 <= pixel_y < 8:
+                    price_chart_bitmap[pixel_x, pixel_y] = color_index
+        column += width + 1 if tight else glyph.shift_x
+
+
+def _draw_chart_header(first_price, last_price):
+    price_text = str(last_price)
+    change_text = (
+        "{:+.1f}%".format((last_price - first_price) * 100 / first_price)
+        if first_price > 0 else ""
+    )
+    change_width = _chart_text_width(change_text, True)
+    if _chart_text_width(price_text) + change_width > 61:
+        price_text = "{:.1f}K".format(last_price / 1000)
+    _draw_chart_text(price_text, 1, 4)
+    _draw_chart_text(change_text, 63 - change_width, 2 if last_price >= first_price else 3, True)
+
+
+def _draw_chart_line(x0, y0, x1, y1, color_index):
+    dx = abs(x1 - x0)
+    sx = 1 if x0 < x1 else -1
+    dy = -abs(y1 - y0)
+    sy = 1 if y0 < y1 else -1
+    error = dx + dy
+
+    while True:
+        price_chart_bitmap[x0, y0] = color_index
+        if x0 == x1 and y0 == y1:
+            break
+        doubled_error = 2 * error
+        if doubled_error >= dy:
+            error += dy
+            x0 += sx
+        if doubled_error <= dx:
+            error += dx
+            y0 += sy
+
+
+def _chart_candle(candle_index):
+    first = candle_index * 2
+    second = min(first + 1, price_chart_count - 1)
+    first_index = _chart_index(first)
+    second_index = _chart_index(second)
+    return (
+        price_chart_open[first_index],
+        max(price_chart_high[first_index], price_chart_high[second_index]),
+        min(price_chart_low[first_index], price_chart_low[second_index]),
+        price_chart_close[second_index],
+    )
+
+
+def _chart_close(logical_index):
+    if PRICE_CHART_PHOTO_MODE:
+        return PRICE_CHART_PHOTO_PRICES[logical_index]
+    return price_chart_close[_chart_index(logical_index)]
+
+
+def render_price_chart():
+    global price_chart_render_key
+    render_key = (
+        PRICE_CHART_PHOTO_MODE,
+        PRICE_CHART_PHOTO_PRICES if PRICE_CHART_PHOTO_MODE else price_chart_revision,
+        "line" if PRICE_CHART_PHOTO_MODE else conf_display_chart_style,
+        conf_display_chart_fill_enabled,
+    )
+    if render_key == price_chart_render_key:
+        return
+    _render_price_chart()
+    price_chart_render_key = render_key
+
+
+def _chart_loading_text_width(text):
+    width = 0
+    cursor = 0
+    for character in text:
+        glyph = chart_loading_font.get_glyph(ord(character))
+        if glyph is None:
+            continue
+        width = max(width, cursor + glyph.shift_x, cursor + glyph.dx + glyph.width)
+        cursor += glyph.shift_x
+    return width
+
+
+def _draw_chart_loading_text(text, column, top_row, color_index):
+    text_top = 0
+    for character in text:
+        glyph = chart_loading_font.get_glyph(ord(character))
+        if glyph is not None:
+            text_top = min(text_top, -glyph.height - glyph.dy)
+    cursor = column
+    for character in text:
+        glyph = chart_loading_font.get_glyph(ord(character))
+        if glyph is None:
+            continue
+        glyph_y = top_row + (-glyph.height - glyph.dy - text_top)
+        for row in range(glyph.height):
+            for offset in range(glyph.width):
+                if glyph.bitmap[offset, row]:
+                    px = cursor + glyph.dx + offset
+                    py = glyph_y + row
+                    if 0 <= px < 64 and 9 <= py < 31:
+                        price_chart_bitmap[px, py] = color_index
+        cursor += glyph.shift_x
+
+
+def _draw_chart_loading_notice(left_column):
+    if PRICE_CHART_PHOTO_MODE or price_chart_count >= PRICE_CHART_BUCKET_COUNT:
+        return
+    label_width = _chart_loading_text_width(PRICE_CHART_LOADING_TEXT)
+    if left_column < 1 + label_width + 3:
+        return
+    _draw_chart_loading_text(
+        PRICE_CHART_LOADING_TEXT,
+        1,
+        PRICE_CHART_LOADING_TOP,
+        PRICE_CHART_LOADING_COLOR_INDEX,
+    )
+
+
+def _render_price_chart():
+    price_chart_bitmap.fill(0)
+    chart_count = (
+        len(PRICE_CHART_PHOTO_PRICES) if PRICE_CHART_PHOTO_MODE else price_chart_count
+    )
+    chart_style = "line" if PRICE_CHART_PHOTO_MODE else conf_display_chart_style
+    if chart_count == 0:
+        return
+
+    first_price = (
+        _chart_close(0) if PRICE_CHART_PHOTO_MODE else price_chart_open[_chart_index(0)]
+    )
+    _draw_chart_header(first_price, _chart_close(chart_count - 1))
+
+    if chart_style == "candles":
+        candle_count = (price_chart_count + 1) // 2
+        lowest = None
+        highest = None
+        for candle_index in range(candle_count):
+            _, candle_high, candle_low, _ = _chart_candle(candle_index)
+            lowest = candle_low if lowest is None else min(lowest, candle_low)
+            highest = candle_high if highest is None else max(highest, candle_high)
+    else:
+        first_close = _chart_close(0)
+        lowest = first_close
+        highest = first_close
+        for logical_index in range(1, chart_count):
+            close = _chart_close(logical_index)
+            lowest = min(lowest, close)
+            highest = max(highest, close)
+    span = max(highest - lowest, 1)
+
+    if chart_style == "candles":
+        for candle_index in range(candle_count):
+            candle_open, candle_high, candle_low, candle_close = _chart_candle(
+                candle_index
+            )
+            column = _chart_x(
+                candle_index,
+                candle_count,
+                PRICE_CHART_BUCKET_COUNT // 2,
+            )
+            color_index = 2 if candle_close >= candle_open else 3
+            high_y = _chart_y(candle_high, lowest, span)
+            low_y = _chart_y(candle_low, lowest, span)
+            open_y = _chart_y(candle_open, lowest, span)
+            close_y = _chart_y(candle_close, lowest, span)
+            for row in range(high_y, low_y + 1):
+                price_chart_bitmap[column, row] = color_index
+            for row in range(min(open_y, close_y), max(open_y, close_y) + 1):
+                price_chart_bitmap[min(column + 1, 63), row] = color_index
+        _draw_chart_loading_notice(
+            _chart_x(0, candle_count, PRICE_CHART_BUCKET_COUNT // 2)
+        )
+        return
+
+    first_close = first_price
+    last_close = _chart_close(chart_count - 1)
+    line_color_index = 2 if last_close >= first_close else 3
+    previous_x = None
+    previous_y = None
+    if conf_display_chart_fill_enabled:
+        for logical_index in range(chart_count):
+            column = _chart_x(logical_index, chart_count, PRICE_CHART_BUCKET_COUNT)
+            row = _chart_y(_chart_close(logical_index), lowest, span)
+            start_column = column if previous_x is None else previous_x
+            for fill_column in range(start_column, column + 1):
+                fill_top = row if previous_x is None or column == previous_x else round(
+                    previous_y + (row - previous_y) * (fill_column - previous_x) / (column - previous_x)
+                )
+                for fill_row in range(fill_top, 31):
+                    price_chart_bitmap[fill_column, fill_row] = line_color_index + 4
+            previous_x = column
+            previous_y = row
+    previous_x = None
+    previous_y = None
+    for logical_index in range(chart_count):
+        column = _chart_x(
+            logical_index,
+            chart_count,
+            PRICE_CHART_BUCKET_COUNT,
+        )
+        row = _chart_y(_chart_close(logical_index), lowest, span)
+        if previous_x is None:
+            price_chart_bitmap[column, row] = line_color_index
+        else:
+            _draw_chart_line(previous_x, previous_y, column, row, line_color_index)
+        previous_x = column
+        previous_y = row
+    _draw_chart_loading_notice(
+        _chart_x(0, chart_count, PRICE_CHART_BUCKET_COUNT)
+    )
+
+
+def _parse_chart_price(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        parsed = int(round(float(value)))
+    except (ValueError, TypeError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _parse_chart_bucket(entry):
+    if isinstance(entry, dict):
+        single = entry.get("price")
+        if single is None and "open" not in entry and "o" not in entry:
+            single = entry.get("close", entry.get("c"))
+        if single is not None and "open" not in entry and "o" not in entry:
+            price = _parse_chart_price(single)
+            return (price, price, price, price) if price is not None else None
+        raw = (
+            entry.get("open", entry.get("o")),
+            entry.get("high", entry.get("h")),
+            entry.get("low", entry.get("l")),
+            entry.get("close", entry.get("c")),
+        )
+    elif isinstance(entry, (list, tuple)) and len(entry) >= 4:
+        raw = (entry[0], entry[1], entry[2], entry[3])
+    else:
+        price = _parse_chart_price(entry)
+        return (price, price, price, price) if price is not None else None
+
+    values = tuple(_parse_chart_price(item) for item in raw)
+    if any(item is None for item in values):
+        return None
+    bucket_open, bucket_high, bucket_low, bucket_close = values
+    return (
+        bucket_open,
+        max(bucket_open, bucket_high, bucket_low, bucket_close),
+        min(bucket_open, bucket_high, bucket_low, bucket_close),
+        bucket_close,
+    )
+
+
+def seed_chart_history(payload, current_time):
+    """Populate the 24h chart ring buffer from oldest-to-newest prices or OHLC buckets."""
+    global price_chart_start, price_chart_count
+    global price_chart_bucket_started, price_chart_revision
+
+    entries = payload
+    if isinstance(payload, dict):
+        entries = None
+        for key in ("buckets", "candles", "history", "prices"):
+            if key in payload:
+                entries = payload[key]
+                break
+    if not isinstance(entries, (list, tuple)):
+        return 0
+
+    parsed = []
+    for entry in entries:
+        bucket = _parse_chart_bucket(entry)
+        if bucket is not None:
+            parsed.append(bucket)
+    if not parsed:
+        return 0
+
+    if len(parsed) > PRICE_CHART_BUCKET_COUNT:
+        parsed = parsed[-PRICE_CHART_BUCKET_COUNT:]
+
+    price_chart_start = 0
+    price_chart_count = len(parsed)
+    for index, (bucket_open, bucket_high, bucket_low, bucket_close) in enumerate(parsed):
+        price_chart_open[index] = bucket_open
+        price_chart_high[index] = bucket_high
+        price_chart_low[index] = bucket_low
+        price_chart_close[index] = bucket_close
+    price_chart_bucket_started = current_time
+    price_chart_revision += 1
+    if chart_visible:
+        render_price_chart()
+    return price_chart_count
+
+
+def fetch_chart_history():
+    """Optional hook: fetch 24h price history from api_chart_history_url if configured."""
+    if not api_chart_history_url:
+        return None
+    response = None
+    try:
+        body = json.dumps(
+            {
+                "device_id": device_id,
+                "device_key": device_api_key,
+                "buckets": PRICE_CHART_BUCKET_COUNT,
+                "bucket_seconds": PRICE_CHART_BUCKET_SECONDS,
+            }
+        )
+        response = matrixportal.network.requests.post(
+            api_chart_history_url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            timeout=10,
+        )
+        if response.status_code != 200:
+            timed_print("Chart history bad status:", response.status_code)
+            return None
+        return response.json()
+    except (OSError, ValueError, TypeError) as e:
+        timed_print("Chart history Err:", e)
+        return None
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+
+
+def maybe_backfill_chart_history(current_time):
+    """Run the optional 24h chart backfill hook once when configured."""
+    global price_chart_backfill_attempted
+    if (
+        not conf_display_chart_enabled
+        or not api_chart_history_url
+        or price_chart_backfill_attempted
+        or price_chart_count >= PRICE_CHART_BUCKET_COUNT
+    ):
+        return 0
+    price_chart_backfill_attempted = True
+    payload = fetch_chart_history()
+    loaded = seed_chart_history(payload, current_time) if payload is not None else 0
+    if loaded:
+        timed_print(f"Chart history backfilled: {loaded} buckets")
+    return loaded
+
 
 
 def fetch_data_from_api():
@@ -496,6 +1587,883 @@ def update_time_display(force=False):
         timed_print(f"Time Update Error: {e}")
 
 
+def _parse_cmc_fear_greed(payload):
+    """Extract an integer Fear & Greed score (0-100) from a CMC chart payload."""
+    if not isinstance(payload, dict):
+        return None
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
+    raw_score = None
+    historical = data.get("historicalValues")
+    if isinstance(historical, dict):
+        now_entry = historical.get("now")
+        if isinstance(now_entry, dict) and now_entry.get("score") is not None:
+            raw_score = now_entry.get("score")
+    if raw_score is None:
+        data_list = data.get("dataList")
+        if isinstance(data_list, list) and data_list:
+            latest = data_list[-1]
+            if isinstance(latest, dict):
+                raw_score = latest.get("score")
+    if raw_score is None:
+        return None
+    try:
+        value = int(round(float(raw_score)))
+    except (ValueError, TypeError):
+        return None
+    if 0 <= value <= 100:
+        return value
+    return None
+
+
+def _parse_alternative_fear_greed(payload):
+    """Extract an integer Fear & Greed score (0-100) from an alternative.me payload."""
+    try:
+        value = int(payload["data"][0]["value"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    if 0 <= value <= 100:
+        return value
+    return None
+
+
+def _fear_greed_fetch_order():
+    """Return the ordered tuple of Fear & Greed sources to attempt."""
+    primary = (FEAR_GREED_SOURCE or "cmc").strip().lower()
+    if primary == "alternative":
+        return ("alternative", "cmc") if FEAR_GREED_FALLBACK_ENABLED else ("alternative",)
+    return ("cmc", "alternative") if FEAR_GREED_FALLBACK_ENABLED else ("cmc",)
+
+
+def _fetch_fear_greed_from_cmc():
+    """Fetch the latest Fear & Greed index (0-100) from CoinMarketCap."""
+    now = int(time.time())
+    if now < 1700000000:
+        timed_print("Fear & Greed (CMC) skipped: clock not synced")
+        return None
+    url = (
+        FEAR_GREED_CMC_API_URL
+        + f"?start={now - FEAR_GREED_CMC_WINDOW_SECONDS}&end={now}"
+    )
+    response = None
+    try:
+        response = matrixportal.network.requests.get(url, timeout=10)
+        if response.status_code != 200:
+            timed_print("Fear & Greed (CMC) bad status:", response.status_code)
+            return None
+        value = _parse_cmc_fear_greed(response.json())
+        if value is not None:
+            return value
+        timed_print("Fear & Greed (CMC) invalid payload")
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        timed_print("Fear & Greed (CMC) Err:", e)
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+    return None
+
+
+def _fetch_fear_greed_from_alternative():
+    """Fetch the latest Fear & Greed index (0-100) from alternative.me."""
+    response = None
+    try:
+        response = matrixportal.network.requests.get(
+            FEAR_GREED_API_URL, timeout=10
+        )
+        if response.status_code != 200:
+            timed_print("Fear & Greed (Alternative.me) bad status:", response.status_code)
+            return None
+        value = _parse_alternative_fear_greed(response.json())
+        if value is not None:
+            return value
+        timed_print("Fear & Greed (Alternative.me) invalid payload")
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        timed_print("Fear & Greed (Alternative.me) Err:", e)
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+    return None
+
+
+def fetch_fear_greed_index():
+    """Fetch the latest Fear & Greed index (0-100) with primary/fallback feeds."""
+    sources = _fear_greed_fetch_order()
+    for index, source in enumerate(sources):
+        if index > 0:
+            timed_print("Fear & Greed falling back to:", source)
+        if source == "cmc":
+            value = _fetch_fear_greed_from_cmc()
+        else:
+            value = _fetch_fear_greed_from_alternative()
+        if value is not None:
+            return value
+    return None
+
+
+def _measure_gauge_text(text):
+    width = 0
+    cursor = 0
+    top = 0
+    for character in text:
+        glyph = fear_greed_font.get_glyph(ord(character))
+        if glyph is None:
+            continue
+        top = min(top, -glyph.height - glyph.dy)
+        width = max(width, cursor + glyph.shift_x, cursor + glyph.dx + glyph.width)
+        cursor += glyph.shift_x
+    return width, top
+
+
+def _draw_gauge_text(text, x, top, color_index):
+    """Blit BDF glyphs into the gauge bitmap with the text's top at `top`."""
+    _, text_top = _measure_gauge_text(text)
+    cursor = x
+    for character in text:
+        glyph = fear_greed_font.get_glyph(ord(character))
+        if glyph is None:
+            continue
+        glyph_y = top + (-glyph.height - glyph.dy - text_top)
+        for row in range(glyph.height):
+            for column in range(glyph.width):
+                if glyph.bitmap[column, row]:
+                    px = cursor + glyph.dx + column
+                    py = glyph_y + row
+                    if 0 <= px < 64 and 0 <= py < 32:
+                        fear_greed_bitmap[px, py] = color_index
+        cursor += glyph.shift_x
+
+
+def render_fear_greed_gauge():
+    value = fear_greed_value
+    active = _fear_greed_zone_index(value)
+    idle_level = max(1, round(active_dim_level * FEAR_GREED_IDLE_DIM_LEVEL / 10))
+    fear_greed_palette[GAUGE_WHITE_INDEX] = dim_color(0xFFFFFF, active_dim_level)
+    for index, zone in enumerate(FEAR_GREED_ZONES):
+        level = active_dim_level if index == active else idle_level
+        fear_greed_palette[1 + index] = dim_color(zone[2], level)
+    fear_greed_palette[GAUGE_LABEL_INDEX] = dim_color(
+        FEAR_GREED_ZONES[active][2], active_dim_level
+    )
+
+    # Clear the needle area inside the arc and the text row beneath it.
+    inner_squared = GAUGE_INNER_RADIUS * GAUGE_INNER_RADIUS
+    for y in range(32):
+        for x in range(64):
+            if y > GAUGE_CENTER_Y:
+                fear_greed_bitmap[x, y] = 0
+                continue
+            dx = x + 0.5 - GAUGE_CENTER_X
+            dy = GAUGE_CENTER_Y - (y + 0.5)
+            if dx * dx + dy * dy < inner_squared:
+                fear_greed_bitmap[x, y] = 0
+
+    angle = _gauge_angle(value)
+    for step in range(GAUGE_NEEDLE_LENGTH * 4 + 1):
+        distance = step / 4
+        x = math.floor(GAUGE_CENTER_X + math.cos(angle) * distance)
+        y = math.floor(GAUGE_CENTER_Y - math.sin(angle) * distance)
+        if 0 <= x < 64 and 0 <= y < 32:
+            fear_greed_bitmap[x, y] = GAUGE_WHITE_INDEX
+    for x, y in GAUGE_HUB:
+        fear_greed_bitmap[x, y] = GAUGE_WHITE_INDEX
+
+    number = str(value)
+    label = FEAR_GREED_ZONES[active][1]
+    number_width, _ = _measure_gauge_text(number + " ")
+    label_width, _ = _measure_gauge_text(label)
+    start_x = max(0, (64 - number_width - label_width) // 2)
+    _draw_gauge_text(number, start_x, GAUGE_TEXT_TOP, GAUGE_WHITE_INDEX)
+    _draw_gauge_text(label, start_x + number_width, GAUGE_TEXT_TOP, GAUGE_LABEL_INDEX)
+
+
+def update_fear_greed(current_time):
+    """Refresh the index independently of the display rotation."""
+    global fear_greed_value, last_fear_greed_fetch
+
+    if not FEAR_GREED_ENABLED:
+        return
+
+    if (
+        last_fear_greed_fetch is None
+        or current_time - last_fear_greed_fetch >= FEAR_GREED_REFRESH_INTERVAL
+    ):
+        value = fetch_fear_greed_index()
+        last_fear_greed_fetch = current_time
+        if value is not None:
+            timed_print(f"Fear & Greed index: {value}")
+            if value != fear_greed_value:
+                fear_greed_value = value
+                if fear_greed_visible:
+                    render_fear_greed_gauge()
+
+
+def _is_night_dim_hour(hour, start_hour, end_hour):
+    """Return True when local hour falls inside [start_hour, end_hour)."""
+    if start_hour == end_hour:
+        return False
+    if start_hour < end_hour:
+        return start_hour <= hour < end_hour
+    return hour >= start_hour or hour < end_hour
+
+
+def get_target_dim_level(local_hour=None):
+    """Determine the target brightness level (1..10) for the current local hour."""
+    if not NIGHT_DIM_ENABLED:
+        return max(1, min(int(GLOBAL_DIM_LEVEL), 10))
+    if local_hour is None:
+        local_hour = get_local_time_struct().tm_hour
+    if _is_night_dim_hour(local_hour, NIGHT_DIM_START_HOUR, NIGHT_DIM_END_HOUR):
+        return max(1, min(int(NIGHT_DIM_LEVEL), 10))
+    return max(1, min(int(GLOBAL_DIM_LEVEL), 10))
+
+
+def apply_dim_level(level):
+    """Re-apply brightness level to dashboard text and all bitmap palettes."""
+    global active_dim_level
+    active_dim_level = max(1, min(int(level), 10))
+    for text_index, color in DASHBOARD_TEXT_COLORS:
+        try:
+            matrixportal.set_text_color(dim_color(color, active_dim_level), text_index)
+        except Exception:
+            pass
+    _update_price_chart_palette(active_dim_level)
+    _update_network_stats_palette(active_dim_level)
+    if fear_greed_palette is not None:
+        fear_greed_palette[GAUGE_WHITE_INDEX] = dim_color(0xFFFFFF, active_dim_level)
+        if fear_greed_value is not None:
+            active = _fear_greed_zone_index(fear_greed_value)
+            idle_level = max(1, round(active_dim_level * FEAR_GREED_IDLE_DIM_LEVEL / 10))
+            for index, zone in enumerate(FEAR_GREED_ZONES):
+                band_level = active_dim_level if index == active else idle_level
+                fear_greed_palette[1 + index] = dim_color(zone[2], band_level)
+            fear_greed_palette[GAUGE_LABEL_INDEX] = dim_color(
+                FEAR_GREED_ZONES[active][2], active_dim_level
+            )
+
+
+def update_night_dimming(current_time, force=False):
+    """Check the night-dim schedule periodically and apply level changes."""
+    global last_night_dim_check
+    if (
+        not force
+        and last_night_dim_check is not None
+        and current_time - last_night_dim_check < NIGHT_DIM_CHECK_INTERVAL
+    ):
+        return
+    last_night_dim_check = current_time
+    try:
+        target = get_target_dim_level()
+    except Exception as e:
+        timed_print("Night dim check Err:", e)
+        return
+    if target != active_dim_level:
+        apply_dim_level(target)
+        timed_print(f"Brightness dim level: {active_dim_level}")
+
+
+def _measure_bitmap_text(font, text, tight=False):
+    width = 0
+    cursor = 0
+    top = 0
+    for character in text:
+        glyph = font.get_glyph(ord(character))
+        if glyph is None:
+            continue
+        top = min(top, -glyph.height - glyph.dy)
+        if tight:
+            advance = 2 if character == " " else glyph.width + 1
+            width = max(width, cursor + glyph.width)
+        else:
+            advance = max(glyph.shift_x, glyph.dx + glyph.width + 1)
+            width = max(width, cursor + glyph.shift_x, cursor + glyph.dx + glyph.width)
+        cursor += advance
+    return width, top
+
+
+def _draw_bitmap_text(bitmap, font, text, x, top, color_index, tight=False):
+    _, text_top = _measure_bitmap_text(font, text, tight=tight)
+    cursor = x
+    for character in text:
+        glyph = font.get_glyph(ord(character))
+        if glyph is None:
+            continue
+        glyph_y = top + (-glyph.height - glyph.dy - text_top)
+        x_offset = 0 if tight else glyph.dx
+        for row in range(glyph.height):
+            for column in range(glyph.width):
+                if glyph.bitmap[column, row]:
+                    px = cursor + x_offset + column
+                    py = glyph_y + row
+                    if 0 <= px < 64 and 0 <= py < 32:
+                        bitmap[px, py] = color_index
+        if tight:
+            cursor += 2 if character == " " else glyph.width + 1
+        else:
+            cursor += max(glyph.shift_x, glyph.dx + glyph.width + 1)
+
+
+def _draw_progress_bar(
+    bitmap, x, y, width, height, progress, fill_color, track_color, show_ticks=None
+):
+    if show_ticks is None:
+        show_ticks = STATS_PROGRESS_BAR_TICKS
+    clamped = max(0.0, min(float(progress), 1.0))
+    for col in range(x, x + width):
+        bitmap[col, y] = track_color
+        bitmap[col, y + height - 1] = track_color
+    for row in range(y, y + height):
+        bitmap[x, row] = track_color
+        bitmap[x + width - 1, row] = track_color
+    inner_width = max(0, width - 2)
+    filled = round(inner_width * clamped)
+    # Quarter-epoch tick markers on the unfilled portion of the track
+    if show_ticks and height >= 4:
+        for quarter in (1, 2, 3):
+            tick_x = x + 1 + (inner_width * quarter) // 4
+            if tick_x > x + filled:
+                bitmap[tick_x, y + 1] = track_color
+                bitmap[tick_x, y + height - 2] = track_color
+    for col in range(x + 1, x + 1 + filled):
+        for row in range(y + 1, y + height - 1):
+            bitmap[col, row] = fill_color
+
+
+def _halving_stats(block_height):
+    epoch = block_height // HALVING_INTERVAL
+    blocks_into = block_height % HALVING_INTERVAL
+    blocks_left = HALVING_INTERVAL - blocks_into
+    progress = blocks_into / HALVING_INTERVAL
+    days_left = max(0, round(blocks_left * 10 / 1440))
+    next_subsidy = 50.0 / (2 ** (epoch + 1))
+    return epoch, blocks_left, progress, days_left, next_subsidy
+
+
+def render_halving_screen(block_height):
+    """Render Bitcoin halving countdown, progress bar, and next subsidy."""
+    if network_stats_bitmap is None or block_height is None or block_height <= 0:
+        return
+    network_stats_bitmap.fill(0)
+    _, blocks_left, progress, days_left, next_subsidy = _halving_stats(block_height)
+
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "HALVING", 2, 1, STATS_ORANGE, tight=True
+    )
+    pct_text = "{:.1f}%".format(progress * 100)
+    pct_w, _ = _measure_bitmap_text(chart_loading_font, pct_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        pct_text,
+        62 - pct_w,
+        1,
+        STATS_WHITE,
+        tight=True,
+    )
+
+    blocks_text = "{:,}".format(blocks_left)
+    blocks_w, _ = _measure_bitmap_text(chart_header_font, blocks_text, tight=True)
+    unit_text = "BLK"
+    unit_w, _ = _measure_bitmap_text(chart_loading_font, unit_text, tight=True)
+    total_w = blocks_w + 3 + unit_w
+    start_x = max(1, (64 - total_w) // 2)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_header_font,
+        blocks_text,
+        start_x,
+        9,
+        STATS_WHITE,
+        tight=True,
+    )
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        unit_text,
+        start_x + blocks_w + 3,
+        10,
+        STATS_CYAN,
+        tight=True,
+    )
+
+    _draw_progress_bar(
+        network_stats_bitmap, 2, 18, 60, 6, progress, STATS_ORANGE, STATS_DIM
+    )
+
+    days_text = "~{}D".format(days_left)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, days_text, 2, 26, STATS_CYAN, tight=True
+    )
+    subsidy_text = (
+        "{:.2f}BTC".format(next_subsidy)
+        if next_subsidy >= 1.0
+        else "{:.3f}B".format(next_subsidy)
+    )
+    sub_w, _ = _measure_bitmap_text(chart_loading_font, subsidy_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        subsidy_text,
+        62 - sub_w,
+        26,
+        STATS_AMBER,
+        tight=True,
+    )
+
+
+def fetch_mempool_fees():
+    """Fetch recommended fees (sat/vB) from mempool.space (non-fatal)."""
+    response = None
+    try:
+        response = matrixportal.network.requests.get(MEMPOOL_FEES_API_URL, timeout=10)
+        if response.status_code != 200:
+            timed_print("Mempool fees bad status:", response.status_code)
+            return None
+        data = response.json()
+        if not isinstance(data, dict):
+            return None
+        hour_fee = data.get("hourFee")
+        half_hour_fee = data.get("halfHourFee")
+        fastest_fee = data.get("fastestFee")
+        if any(
+            v is None or isinstance(v, bool)
+            for v in (hour_fee, half_hour_fee, fastest_fee)
+        ):
+            return None
+        parsed = (
+            max(0, int(round(float(hour_fee)))),
+            max(0, int(round(float(half_hour_fee)))),
+            max(0, int(round(float(fastest_fee)))),
+        )
+        return parsed
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        timed_print("Mempool fees Err:", e)
+        return None
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+
+
+def update_mempool_fees(current_time):
+    """Refresh mempool.space recommended fees independently of rotation."""
+    global mempool_fees, last_mempool_fetch, network_stats_render_key
+    if not MEMPOOL_ENABLED:
+        return
+    if (
+        last_mempool_fetch is None
+        or current_time - last_mempool_fetch >= MEMPOOL_REFRESH_INTERVAL
+    ):
+        fees = fetch_mempool_fees()
+        last_mempool_fetch = current_time
+        if fees is not None:
+            timed_print(f"Mempool fees (sat/vB): low={fees[0]}, med={fees[1]}, fast={fees[2]}")
+            if fees != mempool_fees:
+                mempool_fees = fees
+                if display_mode == "mempool":
+                    network_stats_render_key = None
+                    render_network_stats("mempool")
+
+
+def render_mempool_screen(fees):
+    """Render LOW / MED / FAST sat/vB fees and fee-pressure blocks."""
+    if network_stats_bitmap is None or fees is None:
+        return
+    network_stats_bitmap.fill(0)
+    hour_fee, half_hour_fee, fastest_fee = fees
+
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "MEMPOOL", 2, 1, STATS_CYAN, tight=True
+    )
+    unit_w, _ = _measure_bitmap_text(chart_loading_font, "SAT/VB", tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        "SAT/VB",
+        62 - unit_w,
+        1,
+        STATS_DIM,
+        tight=True,
+    )
+
+    fast_color = STATS_RED if fastest_fee >= 30 else STATS_ORANGE
+    tiers = (
+        ("LOW", hour_fee, STATS_GREEN, 2),
+        ("MED", half_hour_fee, STATS_AMBER, 23),
+        ("FAST", fastest_fee, fast_color, 44),
+    )
+    max_fee = max(fastest_fee, half_hour_fee, hour_fee, 1)
+    slot_w = 18
+
+    for label, fee, color, slot_x in tiers:
+        lbl_w, _ = _measure_bitmap_text(chart_loading_font, label, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            label,
+            slot_x + (slot_w - lbl_w) // 2,
+            9,
+            color,
+            tight=True,
+        )
+        fee_text = str(fee) if fee < 1000 else "{:.0f}K".format(fee / 1000)
+        val_font = chart_header_font if len(fee_text) <= 3 else chart_loading_font
+        val_top = 16 if val_font is chart_header_font else 17
+        val_w, _ = _measure_bitmap_text(val_font, fee_text, tight=True)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            val_font,
+            fee_text,
+            slot_x + max(0, (slot_w - val_w) // 2),
+            val_top,
+            STATS_WHITE,
+            tight=True,
+        )
+        ratio = max(0.2, min(1.0, fee / max_fee))
+        _draw_progress_bar(
+            network_stats_bitmap,
+            slot_x,
+            25,
+            slot_w,
+            6,
+            ratio,
+            color,
+            STATS_DIM,
+            show_ticks=False,
+        )
+
+
+def fetch_difficulty_adjustment():
+    """Fetch Bitcoin difficulty epoch progress from mempool.space (non-fatal)."""
+    response = None
+    try:
+        response = matrixportal.network.requests.get(DIFFICULTY_API_URL, timeout=10)
+        if response.status_code != 200:
+            timed_print("Difficulty bad status:", response.status_code)
+            return None
+        data = response.json()
+        if not isinstance(data, dict):
+            return None
+        progress_pct = data.get("progressPercent")
+        diff_change = data.get("difficultyChange")
+        remaining_blocks = data.get("remainingBlocks")
+        if any(
+            v is None or isinstance(v, bool)
+            for v in (progress_pct, diff_change, remaining_blocks)
+        ):
+            return None
+        progress_pct = max(0.0, min(100.0, float(progress_pct)))
+        diff_change = float(diff_change)
+        remaining_blocks = max(0, int(round(float(remaining_blocks))))
+        remaining_ms = data.get("remainingTime")
+        if remaining_ms is not None and not isinstance(remaining_ms, bool):
+            remaining_days = max(0.0, float(remaining_ms) / 86400000.0)
+        else:
+            remaining_days = max(0.0, remaining_blocks * 10.0 / 1440.0)
+        return (progress_pct, diff_change, remaining_blocks, remaining_days)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        timed_print("Difficulty Err:", e)
+        return None
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+
+
+def update_difficulty_adjustment(current_time):
+    """Refresh difficulty epoch data independently of display rotation."""
+    global difficulty_data, last_difficulty_fetch, network_stats_render_key
+    if not DIFFICULTY_ENABLED:
+        return
+    if (
+        last_difficulty_fetch is None
+        or current_time - last_difficulty_fetch >= DIFFICULTY_REFRESH_INTERVAL
+    ):
+        parsed = fetch_difficulty_adjustment()
+        last_difficulty_fetch = current_time
+        if parsed is not None:
+            timed_print(
+                f"Difficulty adj: {parsed[1]:+.2f}% ({parsed[0]:.1f}%, {parsed[2]} blk)"
+            )
+            if parsed != difficulty_data:
+                difficulty_data = parsed
+                if display_mode == "difficulty":
+                    network_stats_render_key = None
+                    render_network_stats("difficulty")
+
+
+def render_difficulty_screen(diff_data):
+    """Render Bitcoin difficulty retarget estimate and epoch progress bar."""
+    if network_stats_bitmap is None or diff_data is None:
+        return
+    network_stats_bitmap.fill(0)
+    progress_pct, diff_change, remaining_blocks, remaining_days = diff_data
+    trend_color = STATS_GREEN if diff_change >= 0 else STATS_RED
+
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "DIFF", 2, 1, STATS_CYAN, tight=True
+    )
+    pct_text = "{:.1f}%".format(progress_pct)
+    pct_w, _ = _measure_bitmap_text(chart_loading_font, pct_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        pct_text,
+        62 - pct_w,
+        1,
+        STATS_WHITE,
+        tight=True,
+    )
+
+    change_text = "{:+.1f}%".format(diff_change)
+    chg_w, _ = _measure_bitmap_text(chart_header_font, change_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_header_font,
+        change_text,
+        max(1, (64 - chg_w) // 2),
+        9,
+        trend_color,
+        tight=True,
+    )
+
+    _draw_progress_bar(
+        network_stats_bitmap, 2, 18, 60, 6, progress_pct / 100.0, trend_color, STATS_DIM
+    )
+
+    blk_text = "{} BLK".format(remaining_blocks)
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, blk_text, 2, 26, STATS_WHITE, tight=True
+    )
+    if remaining_days >= 1.0:
+        eta_text = "~{:.1f}D".format(remaining_days)
+    else:
+        eta_text = "~{}H".format(max(1, round(remaining_days * 24)))
+    eta_w, _ = _measure_bitmap_text(chart_loading_font, eta_text, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        eta_text,
+        62 - eta_w,
+        26,
+        STATS_AMBER,
+        tight=True,
+    )
+
+
+def get_today_btc_history_event(local_time=None):
+    """Return today's historic Bitcoin milestone tuple, or None on ordinary days."""
+    if not BTC_HISTORY_ENABLED:
+        return None
+    if BTC_HISTORY_PREVIEW_DATE is not None:
+        return BTC_HISTORY_EVENTS.get(tuple(BTC_HISTORY_PREVIEW_DATE))
+    if local_time is None:
+        try:
+            local_time = get_local_time_struct()
+        except Exception:
+            return None
+    if local_time is None:
+        return None
+    year = getattr(local_time, "tm_year", None)
+    if year is not None and year < 2020:
+        return None
+    return BTC_HISTORY_EVENTS.get((local_time.tm_mon, local_time.tm_mday))
+
+
+def _draw_pixel_icon(bitmap, icon_name, origin_x, origin_y):
+    rows = BTC_HISTORY_ICONS.get(icon_name)
+    if not rows:
+        return
+    for row_idx, row_pixels in enumerate(rows):
+        py = origin_y + row_idx
+        if not (0 <= py < 32):
+            continue
+        for col_idx, pixel_ch in enumerate(row_pixels):
+            color_idx = BTC_HISTORY_ICON_COLORS.get(pixel_ch, 0)
+            if color_idx:
+                px = origin_x + col_idx
+                if 0 <= px < 64:
+                    bitmap[px, py] = color_idx
+
+
+def render_btc_history_screen(event):
+    """Render a historic Bitcoin milestone with pixel-art icon, date, and title."""
+    if network_stats_bitmap is None or event is None:
+        return
+    date_label, year_str, title_line1, title_line2, detail, icon_name = event
+    network_stats_bitmap.fill(0)
+
+    # Top bar: month/day on left, historic year on right, subtle divider below
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, date_label, 2, 1, STATS_ORANGE, tight=True
+    )
+    year_w, _ = _measure_bitmap_text(chart_loading_font, year_str, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        year_str,
+        62 - year_w,
+        1,
+        STATS_CYAN,
+        tight=True,
+    )
+    for col in range(2, 62):
+        network_stats_bitmap[col, 7] = STATS_DIM
+
+    # Left: 14x15 multi-color pixel-art icon (e.g. pizza slice on May 22)
+    _draw_pixel_icon(network_stats_bitmap, icon_name, 2, 11)
+
+    # Right: headline (5x8 when it fits, else 4x6), subtitle, and milestone detail
+    text_x = 20
+    max_width = 63 - text_x
+    l1_w, _ = _measure_bitmap_text(chart_header_font, title_line1, tight=True)
+    l1_font = chart_header_font if l1_w <= max_width else chart_loading_font
+    _draw_bitmap_text(
+        network_stats_bitmap, l1_font, title_line1, text_x, 10, STATS_WHITE, tight=True
+    )
+    l2_y = 18 if l1_font is chart_header_font else 17
+    _, l2_top = _measure_bitmap_text(chart_loading_font, title_line2, tight=True)
+    if l2_top < -5:
+        l2_y = max(16, l2_y + (l2_top + 5))
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, title_line2, text_x, l2_y, STATS_AMBER, tight=True
+    )
+    if detail:
+        _draw_bitmap_text(
+            network_stats_bitmap, chart_loading_font, detail, text_x, 25, STATS_CYAN, tight=True
+        )
+
+
+def render_network_stats(mode):
+    """Render the active network-stats screen into the shared bitmap when changed."""
+    global network_stats_render_key
+    if mode == "halving":
+        render_key = ("halving", last_displayed_block_height)
+    elif mode == "mempool":
+        render_key = ("mempool", mempool_fees)
+    elif mode == "difficulty":
+        render_key = ("difficulty", difficulty_data)
+    elif mode == "btc history":
+        history_event = get_today_btc_history_event()
+        render_key = ("btc history", history_event)
+    else:
+        return
+    if render_key == network_stats_render_key:
+        return
+    if mode == "halving":
+        render_halving_screen(last_displayed_block_height)
+    elif mode == "mempool":
+        render_mempool_screen(mempool_fees)
+    elif mode == "difficulty":
+        render_difficulty_screen(difficulty_data)
+    elif mode == "btc history":
+        render_btc_history_screen(history_event)
+    network_stats_render_key = render_key
+
+
+def update_display_mode(current_time):
+    global display_mode, display_mode_started, fear_greed_visible, chart_visible
+    global network_stats_visible
+
+    gauge_ready = FEAR_GREED_ENABLED and fear_greed_value is not None
+    chart_ready = conf_display_chart_enabled and (
+        price_chart_count > 0
+        or PRICE_CHART_PHOTO_MODE and len(PRICE_CHART_PHOTO_PRICES) > 0
+    )
+    halving_ready = (
+        HALVING_ENABLED
+        and last_displayed_block_height is not None
+        and last_displayed_block_height > 0
+    )
+    mempool_ready = MEMPOOL_ENABLED and mempool_fees is not None
+    difficulty_ready = DIFFICULTY_ENABLED and difficulty_data is not None
+    history_ready = get_today_btc_history_event() is not None
+
+    feature_schedule = (
+        ("24h chart", chart_ready, max(int(conf_display_chart_duration), 1)),
+        ("fear & greed", gauge_ready, max(int(FEAR_GREED_SHOW_FOR), 1)),
+        ("halving", halving_ready, max(int(HALVING_SHOW_FOR), 1)),
+        ("mempool", mempool_ready, max(int(MEMPOOL_SHOW_FOR), 1)),
+        ("difficulty", difficulty_ready, max(int(DIFFICULTY_SHOW_FOR), 1)),
+        ("btc history", history_ready, max(int(BTC_HISTORY_SHOW_FOR), 1)),
+    )
+    total_feature_duration = sum(
+        duration for _, ready, duration in feature_schedule if ready
+    )
+    dashboard_duration = max(
+        int(FEAR_GREED_SHOW_EVERY) - total_feature_duration, 1
+    )
+    elapsed = current_time - display_mode_started
+    next_mode = display_mode
+
+    if PRICE_CHART_PHOTO_MODE and chart_ready:
+        next_mode = "24h chart"
+    elif FEAR_GREED_PHOTO_MODE and gauge_ready:
+        next_mode = "fear & greed"
+    elif display_mode == "dashboard":
+        if elapsed >= dashboard_duration:
+            for mode_name, ready, _ in feature_schedule:
+                if ready:
+                    next_mode = mode_name
+                    break
+    else:
+        current_index = None
+        for idx, (mode_name, ready, duration) in enumerate(feature_schedule):
+            if mode_name == display_mode:
+                current_index = idx
+                if not ready or elapsed >= duration:
+                    next_mode = "dashboard"
+                    for next_name, next_ready, _ in feature_schedule[idx + 1 :]:
+                        if next_ready:
+                            next_mode = next_name
+                            break
+                break
+        if current_index is None:
+            next_mode = "dashboard"
+
+    if next_mode != display_mode:
+        display_mode = next_mode
+        display_mode_started = current_time
+        fear_greed_visible = display_mode == "fear & greed"
+        chart_visible = display_mode == "24h chart"
+        network_stats_visible = display_mode in (
+            "halving",
+            "mempool",
+            "difficulty",
+            "btc history",
+        )
+        if fear_greed_visible:
+            render_fear_greed_gauge()
+        elif chart_visible:
+            render_price_chart()
+        elif network_stats_visible:
+            render_network_stats(display_mode)
+        timed_print("Display mode:", display_mode)
+
+    if fear_greed_grid is not None:
+        fear_greed_grid.hidden = not fear_greed_visible
+    price_chart_grid.hidden = not chart_visible
+    if network_stats_grid is not None:
+        network_stats_grid.hidden = not network_stats_visible
+    for layer in matrixportal.display.root_group:
+        if (
+            layer is not fear_greed_grid
+            and layer is not price_chart_grid
+            and layer is not network_stats_grid
+        ):
+            layer.hidden = display_mode != "dashboard"
+
+
 def maybe_collect_garbage(current_time):
     global last_gc_check
     if current_time - last_gc_check >= GC_CHECK_INTERVAL:
@@ -653,6 +2621,8 @@ ota_download_stage_if_needed()
 while True:
     current_time = time.monotonic()
 
+    maybe_backfill_chart_history(current_time)
+
     # Fetch market data periodically
     if (
         (current_time - last_data_fetch >= conf_api_btc_price_refresh_interval)
@@ -665,6 +2635,7 @@ while True:
             and block_height is not None
             and moscow_time is not None
         ):
+            record_chart_price(btc_price, time.monotonic())
             # Update display if the values have changed
             if btc_price != last_displayed_btc_price:
                 matrixportal.set_text(f"{btc_price}", PRICE_TEXT_INDEX)
@@ -672,6 +2643,8 @@ while True:
             if block_height != last_displayed_block_height:
                 matrixportal.set_text(f"{block_height}", BLOCKHEIGHT_TEXT_INDEX)
                 last_displayed_block_height = block_height
+                if display_mode == "halving":
+                    render_network_stats("halving")
             if conf_display_enable_moscow_time:
                 if moscow_time != last_displayed_moscow_time:
                     matrixportal.set_text(f"{moscow_time}", MOSCOW_TEXT_INDEX)
@@ -694,8 +2667,14 @@ while True:
                 matrixportal.set_text("Err", MOSCOW_TEXT_INDEX)
                 last_displayed_moscow_time = None
         last_data_fetch = current_time
+    update_fear_greed(current_time)
+    update_mempool_fees(current_time)
+    update_difficulty_adjustment(current_time)
+    update_night_dimming(current_time)
+    current_time = time.monotonic()
+    update_display_mode(current_time)
     # **Conditional Display: Ticker or Time**
-    if conf_display_ticker_enabled:
+    if conf_display_ticker_enabled and display_mode == "dashboard":
         # Check if it's time to fetch and scroll the ticker
         if current_time - last_ticker_update >= conf_api_ticker_refresh_interval:
             # Fetch and set the ticker message
@@ -721,7 +2700,7 @@ while True:
             if conf_display_enable_clock:
                 update_time_display(force=True)
                 last_time_update = current_time  # Reset time update timer
-    if conf_display_enable_clock:
+    if conf_display_enable_clock and display_mode == "dashboard":
         # If we've just re‐enabled (current_time_display was cleared),
         # or 5 seconds have passed, redraw the clock:
         if current_time_display is None or (current_time - last_time_update) >= 5:
@@ -735,6 +2714,7 @@ while True:
     # Periodically fetch cloud settings
     if current_time - last_settings_fetch >= api_settings_refresh_interval:
         fetch_cloud_settings()
+        update_night_dimming(current_time, force=True)
         last_settings_fetch = current_time
     # Check for garbage collection
     maybe_collect_garbage(current_time)
