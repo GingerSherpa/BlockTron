@@ -11,6 +11,7 @@ import wifi
 import rtc
 import errno
 import math
+import random
 import displayio
 from array import array
 from adafruit_bitmap_font import bitmap_font
@@ -177,6 +178,25 @@ SUPPLY_SHOW_FOR = 12              # Seconds the 21M Supply Scarcity screen stays
 SATS_USD_ENABLED = True
 SATS_USD_SHOW_FOR = 12            # Seconds the Sats per Dollar screen stays on screen
 
+# ------------------------- Bitcoin Obituaries Screen --------------------------
+# Randomly picks one historic "Bitcoin is dead" obituary per rotation from
+# bitcoindeaths.com (falling back to bitcoinsdead.com). Displays the live total
+# obituary count, BTC price on that date, a non-religious headstone + date, and
+# optionally scrolls the real quote (falling back to the headline when > 220
+# chars so quotes are never awkwardly truncated mid-thought).
+OBITUARY_ENABLED = True
+OBITUARY_SHOW_FOR = 12            # Static fallback duration (s) when quote ticker is disabled
+OBITUARY_QUOTE_TICKER_ENABLED = True  # True: scroll publisher + quote/headline; False: static publisher
+OBITUARY_QUOTE_MAX_CHARS = 220    # Quotes <= this length scroll in full; longer quotes use the headline
+OBITUARY_TICKER_PAUSE = 1.2       # Seconds to pause at x=2 before scrolling begins
+OBITUARY_TICKER_TAIL_PX = 10      # Extra pixels to scroll past left edge before finishing
+OBITUARY_TICKER_MAX_DURATION = 35 # Safety ceiling (s) for a single obituary scroll pass
+OBITUARY_REFRESH_INTERVAL = 21600 # Refresh a fresh batch of obituaries every 6 hours
+OBITUARY_MIN_BATCH_REFRESH = 1800 # Min seconds between fresh-year fetches once a batch is exhausted
+OBITUARY_FIRST_YEAR = 2010
+OBITUARY_API_URL = "https://bitcoindeaths.com/api/obituaries"
+OBITUARY_FALLBACK_API_URL = "https://bitcoinsdead.com/api/stats"
+
 MONTH_ABBR = (
     "", "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
     "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
@@ -216,6 +236,22 @@ MACRO_ICONS = {
         "YYY.YYY",
         "YYY.YYY",
         ".......",
+    ),
+    "obituary_stone": (
+        "..WWWWW..",
+        ".WDDDDDW.",
+        ".WDOOODW.",
+        ".WDDDDDW.",
+        ".WDWWWDW.",
+        ".WDDDDDW.",
+        "WWWWWWWWW",
+    ),
+    "obituary_hash": (
+        ".R.R.",
+        "RRRRR",
+        ".R.R.",
+        "RRRRR",
+        ".R.R.",
     ),
 }
 
@@ -626,6 +662,12 @@ last_gold_fetch = None
 btc_historical_prices = None
 last_btc_history_price_fetch = None
 btc_gold_history_cycle_idx = 0
+obituary_total = None
+obituary_pool = []
+obituary_active = None
+obituary_shown_count = 0
+last_obituary_fetch = None
+obituary_ticker_last_x = None
 network_stats_visible = False
 network_stats_render_key = None
 network_stats_bitmap = None
@@ -776,6 +818,8 @@ def fetch_cloud_settings():
     global BTC_GOLD_HISTORY_ENABLED
     global SUPPLY_ENABLED
     global SATS_USD_ENABLED
+    global OBITUARY_ENABLED
+    global OBITUARY_QUOTE_TICKER_ENABLED
 
     try:
         timed_print(f"Fetching settings from {settings_url}...")
@@ -920,6 +964,19 @@ def fetch_cloud_settings():
             )
             if isinstance(sats_usd_enabled, bool):
                 SATS_USD_ENABLED = sats_usd_enabled
+
+            obituary_enabled = settings_json.get(
+                "conf_display_obituary_enabled", OBITUARY_ENABLED
+            )
+            if isinstance(obituary_enabled, bool):
+                OBITUARY_ENABLED = obituary_enabled
+
+            obituary_quote_ticker_enabled = settings_json.get(
+                "conf_display_obituary_quote_ticker_enabled",
+                OBITUARY_QUOTE_TICKER_ENABLED,
+            )
+            if isinstance(obituary_quote_ticker_enabled, bool):
+                OBITUARY_QUOTE_TICKER_ENABLED = obituary_quote_ticker_enabled
 
             timed_print("Cloud settings have been updated.")
         else:
@@ -1121,7 +1178,7 @@ def setup_network_stats_display():
 
 
 chart_loading_font = bitmap_font.load_font(FEAR_GREED_FONT)
-chart_loading_font.load_glyphs("0123456789 +-.,/%~$ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+chart_loading_font.load_glyphs("0123456789 +-.,/%~$ABCDEFGHIJKLMNOPQRSTUVWXYZ\"'!?:()#&;")
 chart_header_font = bitmap_font.load_font("/fonts/5x8-lean.bdf")
 chart_header_font.load_glyphs("0123456789+-.%$KBMT,")
 big_number_font = bitmap_font.load_font("/fonts/Arial-Bold-12.bdf")
@@ -1153,6 +1210,7 @@ if (
     or BTC_GOLD_HISTORY_ENABLED
     or SUPPLY_ENABLED
     or SATS_USD_ENABLED
+    or OBITUARY_ENABLED
 ):
     setup_network_stats_display()
 
@@ -4083,6 +4141,496 @@ def render_sats_usd_screen(btc_price, hist_btc=None):
             )
 
 
+_OBITUARY_CHAR_MAP = (
+    ("\u2018", "'"),
+    ("\u2019", "'"),
+    ("\u201c", '"'),
+    ("\u201d", '"'),
+    ("\u2014", " - "),
+    ("\u2013", "-"),
+    ("\u2026", "..."),
+    ("\u00a0", " "),
+    ("\u00a3", "GBP "),
+    ("\u20ac", "EUR "),
+    ("\u00a5", "JPY "),
+    ("\u00df", "SS"),
+)
+
+_OBITUARY_LATIN_FOLD = (
+    ("A", "\u00c0\u00c1\u00c2\u00c3\u00c4\u00c5\u00e0\u00e1\u00e2\u00e3\u00e4\u00e5"),
+    ("C", "\u00c7\u00e7"),
+    ("E", "\u00c8\u00c9\u00ca\u00cb\u00e8\u00e9\u00ea\u00eb"),
+    ("I", "\u00cc\u00cd\u00ce\u00cf\u00ec\u00ed\u00ee\u00ef"),
+    ("N", "\u00d1\u00f1"),
+    ("O", "\u00d2\u00d3\u00d4\u00d5\u00d6\u00d8\u00f2\u00f3\u00f4\u00f5\u00f6\u00f8"),
+    ("U", "\u00d9\u00da\u00db\u00dc\u00f9\u00fa\u00fb\u00fc"),
+    ("Y", "\u00dd\u00fd\u00ff"),
+)
+
+
+def _normalize_obituary_text(text):
+    """Normalize smart punctuation, fold accents, and uppercase for 4x6-lean.bdf."""
+    if not text or not isinstance(text, str):
+        return ""
+    out = text
+    for src, dst in _OBITUARY_CHAR_MAP:
+        if src in out:
+            out = out.replace(src, dst)
+    chars = []
+    for ch in out:
+        code = ord(ch)
+        if 32 <= code <= 126:
+            chars.append(ch)
+        else:
+            mapped = None
+            for ascii_ch, group in _OBITUARY_LATIN_FOLD:
+                if ch in group:
+                    mapped = ascii_ch
+                    break
+            if mapped is not None:
+                chars.append(mapped)
+    collapsed = " ".join("".join(chars).upper().split())
+    if len(collapsed) >= 2 and collapsed[0] == '"' and collapsed[-1] == '"':
+        collapsed = collapsed[1:-1].strip()
+    return collapsed
+
+
+def _format_obituary_date(iso_date):
+    """Convert YYYY-MM-DD into 'MON DD YYYY' (e.g. 'DEC 04 2013')."""
+    if not iso_date or not isinstance(iso_date, str):
+        return ""
+    parts = iso_date.strip().split("T")[0].split("-")
+    if len(parts) < 3:
+        return ""
+    try:
+        year = int(parts[0])
+        month = int(parts[1])
+        day = int(parts[2])
+    except ValueError:
+        return ""
+    if not (1 <= month <= 12 and 1 <= day <= 31 and year >= 2009):
+        return ""
+    return "{} {:02d} {:04d}".format(MONTH_ABBR[month], day, year)
+
+
+def _format_obituary_price(price_usd):
+    """Format historic BTC price on obituary date for 5x8-lean hero display."""
+    price = float(price_usd)
+    if price < 10.0:
+        return "${:.2f}".format(price)
+    if price < 1000.0:
+        return "${:.0f}".format(price)
+    if price >= 1000000.0:
+        return "${:.2f}M".format(price / 1000000.0)
+    return "${:,.0f}".format(price)
+
+
+def _select_obituary_ticker_text(record):
+    """Smart Hybrid selector: full quote if <= OBITUARY_QUOTE_MAX_CHARS, else title."""
+    if not record:
+        return ""
+    _, _, _, title, quote = record
+    if quote and len(quote) <= OBITUARY_QUOTE_MAX_CHARS:
+        return quote
+    if title:
+        return title
+    if quote:
+        return quote[:OBITUARY_QUOTE_MAX_CHARS].rstrip()
+    return ""
+
+
+def _obituary_ticker_segments(record):
+    """Return colored (text, palette_index) segments for the scrolling ticker band."""
+    if not record:
+        return ()
+    publisher = record[2]
+    body = _select_obituary_ticker_text(record)
+    if publisher and body:
+        return ((publisher + ": ", STATS_AMBER), ('"' + body + '"', STATS_WHITE))
+    if body:
+        return (('"' + body + '"', STATS_WHITE),)
+    if publisher:
+        return ((publisher, STATS_AMBER),)
+    return ()
+
+
+def _measure_obituary_ticker_width(segments):
+    """Measure tight pixel width of obituary ticker segments in chart_loading_font."""
+    if chart_loading_font is None or not segments:
+        return 0
+    total_w = 0
+    for seg_text, _ in segments:
+        for ch in seg_text:
+            glyph = chart_loading_font.get_glyph(ord(ch))
+            if glyph is None:
+                continue
+            total_w += 2 if ch == " " else glyph.width + 1
+    return total_w
+
+
+def _obituary_screen_duration(record):
+    """Compute display duration (s) for the active obituary screen."""
+    if not OBITUARY_QUOTE_TICKER_ENABLED or record is None:
+        return max(int(OBITUARY_SHOW_FOR), 1)
+    segments = _obituary_ticker_segments(record)
+    strip_w = _measure_obituary_ticker_width(segments)
+    speed = conf_display_ticker_speed if conf_display_ticker_speed > 0 else 0.03
+    raw = OBITUARY_TICKER_PAUSE + (strip_w + OBITUARY_TICKER_TAIL_PX) * speed + 0.4
+    return min(float(OBITUARY_TICKER_MAX_DURATION), max(5.0, raw))
+
+
+def _truncate_obituary_static_text(font, text, max_width=60):
+    """Truncate static publisher label with '...' so it fits centered on 64px."""
+    if not text or font is None:
+        return ""
+    w, _ = _measure_bitmap_text(font, text, tight=True)
+    if w <= max_width:
+        return text
+    ellipsis = "..."
+    ew, _ = _measure_bitmap_text(font, ellipsis, tight=True)
+    if ew >= max_width:
+        return ""
+    trimmed = text
+    while trimmed:
+        trimmed = trimmed[:-1].rstrip()
+        tw, _ = _measure_bitmap_text(font, trimmed + ellipsis, tight=True)
+        if tw <= max_width:
+            return trimmed + ellipsis
+    return ""
+
+
+def _parse_obituary_bitcoindeaths(payload):
+    """Parse bitcoindeaths.com /api/obituaries payload -> (total_count, records)."""
+    if not isinstance(payload, dict):
+        return None
+    raw_records = payload.get("records")
+    if not isinstance(raw_records, list) or not raw_records:
+        return None
+    parsed = []
+    for item in raw_records:
+        if not isinstance(item, dict):
+            continue
+        iso_date = item.get("statementDate") or item.get("archiveRecordDate") or ""
+        date_label = _format_obituary_date(iso_date)
+        price_raw = item.get("bitcoinPriceUsd")
+        if not date_label or price_raw is None or isinstance(price_raw, bool):
+            continue
+        try:
+            price_usd = float(price_raw)
+        except (ValueError, TypeError):
+            continue
+        if price_usd < 0:
+            continue
+        publisher = _normalize_obituary_text(
+            item.get("publication") or item.get("person") or ""
+        )
+        title = _normalize_obituary_text(item.get("title") or "")
+        quote = _normalize_obituary_text(item.get("quote") or "")
+        if not (publisher or title or quote):
+            continue
+        parsed.append((date_label, price_usd, publisher, title, quote))
+    if not parsed:
+        return None
+    total_raw = payload.get("totalObituaries")
+    if total_raw is None or isinstance(total_raw, bool):
+        total_raw = payload.get("matched") or len(parsed)
+    try:
+        total = max(int(total_raw), len(parsed))
+    except (ValueError, TypeError):
+        total = len(parsed)
+    return (total, parsed)
+
+
+def _parse_obituary_bitcoinsdead(payload):
+    """Parse bitcoinsdead.com /api/stats fallback payload -> (total_count, records)."""
+    if not isinstance(payload, dict):
+        return None
+    candidates = []
+    for key in ("latest", "first", "biggestComeback"):
+        entry = payload.get(key)
+        if isinstance(entry, dict):
+            candidates.append(entry)
+    recent = payload.get("recent")
+    if isinstance(recent, list):
+        for entry in recent:
+            if isinstance(entry, dict):
+                candidates.append(entry)
+    parsed = []
+    seen = set()
+    for item in candidates:
+        date_label = _format_obituary_date(item.get("date") or "")
+        price_raw = item.get("priceAtDeathUsd")
+        if not date_label or price_raw is None or isinstance(price_raw, bool):
+            continue
+        try:
+            price_usd = float(price_raw)
+        except (ValueError, TypeError):
+            continue
+        if price_usd < 0:
+            continue
+        publisher = _normalize_obituary_text(
+            item.get("publication") or item.get("author") or ""
+        )
+        title = _normalize_obituary_text(item.get("headline") or "")
+        if not (publisher or title):
+            continue
+        dedup_key = (date_label, publisher, title)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        parsed.append((date_label, price_usd, publisher, title, ""))
+    if not parsed:
+        return None
+    total_raw = payload.get("count")
+    try:
+        total = max(int(total_raw), len(parsed)) if total_raw is not None and not isinstance(total_raw, bool) else len(parsed)
+    except (ValueError, TypeError):
+        total = len(parsed)
+    return (total, parsed)
+
+
+def fetch_obituary_batch():
+    """Fetch a small random-year batch of Bitcoin obituaries (primary + fallback)."""
+    def _fetch_json(url):
+        response = None
+        try:
+            response = matrixportal.network.requests.get(url, timeout=10)
+            if response.status_code != 200:
+                timed_print("Obituary bad status:", response.status_code)
+                return None
+            return response.json()
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            timed_print("Obituary Err:", e)
+            return None
+        finally:
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:
+                    pass
+
+    try:
+        cur_year = get_local_time_struct().tm_year
+    except Exception:
+        cur_year = 2026
+    max_year = cur_year if cur_year >= 2024 else 2026
+    if max_year < OBITUARY_FIRST_YEAR:
+        max_year = OBITUARY_FIRST_YEAR
+
+    year = random.randint(OBITUARY_FIRST_YEAR, max_year)
+    sort_order = "newest" if random.randint(0, 1) == 0 else "oldest"
+    year_url = "{}?year={}&sort={}&limit=10".format(
+        OBITUARY_API_URL, year, sort_order
+    )
+    parsed = _parse_obituary_bitcoindeaths(_fetch_json(year_url))
+    if parsed is not None:
+        return parsed
+
+    # Retry without year filter if the sampled year returned empty
+    latest_url = "{}?sort=newest&limit=10".format(OBITUARY_API_URL)
+    parsed = _parse_obituary_bitcoindeaths(_fetch_json(latest_url))
+    if parsed is not None:
+        return parsed
+
+    # Fallback to bitcoinsdead.com/api/stats
+    return _parse_obituary_bitcoinsdead(_fetch_json(OBITUARY_FALLBACK_API_URL))
+
+
+def _pick_next_obituary():
+    """Randomly pick one obituary from obituary_pool, avoiding immediate repeat."""
+    global obituary_active, obituary_ticker_last_x
+    if not obituary_pool:
+        return None
+    if len(obituary_pool) == 1:
+        obituary_active = obituary_pool[0]
+    else:
+        candidates = [rec for rec in obituary_pool if rec != obituary_active]
+        if not candidates:
+            candidates = obituary_pool
+        obituary_active = candidates[random.randint(0, len(candidates) - 1)]
+    obituary_ticker_last_x = None
+    return obituary_active
+
+
+def update_obituary_data(current_time):
+    """Refresh Bitcoin Obituaries batch on boot, every 6h, or once a batch is exhausted."""
+    global obituary_total, obituary_pool, obituary_shown_count, last_obituary_fetch
+    if not OBITUARY_ENABLED:
+        return
+    batch_exhausted = (
+        len(obituary_pool) > 0
+        and obituary_shown_count >= len(obituary_pool)
+        and last_obituary_fetch is not None
+        and (current_time - last_obituary_fetch) >= OBITUARY_MIN_BATCH_REFRESH
+    )
+    due = (
+        last_obituary_fetch is None
+        or (current_time - last_obituary_fetch) >= OBITUARY_REFRESH_INTERVAL
+        or batch_exhausted
+    )
+    if not due:
+        return
+    fetched = fetch_obituary_batch()
+    last_obituary_fetch = current_time
+    if fetched is not None:
+        total, records = fetched
+        obituary_total = total
+        obituary_pool = records
+        obituary_shown_count = 0
+        if obituary_active is None:
+            _pick_next_obituary()
+        timed_print(
+            "Bitcoin Obituaries: total=#{} batch={}".format(
+                obituary_total, len(obituary_pool)
+            )
+        )
+
+
+def _draw_obituary_ticker_band(bitmap, segments, scroll_x):
+    """Draw only visible glyphs of the obituary quote ticker into rows y=16..22."""
+    if bitmap is None or chart_loading_font is None:
+        return
+    band = bytearray(64 * 7)
+    if segments:
+        cursor = scroll_x
+        # Fixed text_top=-5 keeps caps on y=17..21, '$' on y=16..22, ',' descender on y=22
+        done = False
+        for seg_text, color_index in segments:
+            if done:
+                break
+            for ch in seg_text:
+                glyph = chart_loading_font.get_glyph(ord(ch))
+                if glyph is None:
+                    continue
+                advance = 2 if ch == " " else glyph.width + 1
+                if cursor >= 64:
+                    done = True
+                    break
+                if cursor + glyph.width > 0:
+                    glyph_y = 1 + (-glyph.height - glyph.dy + 5)
+                    trim_tall_plus = ch == "+" and glyph.width == 3 and glyph.height == 5
+                    for row in range(glyph.height):
+                        if trim_tall_plus and (row == 0 or row == 4):
+                            continue
+                        by = glyph_y + row
+                        if 0 <= by < 7:
+                            row_off = by * 64
+                            for column in range(glyph.width):
+                                if glyph.bitmap[column, row]:
+                                    px = cursor + column
+                                    if 0 <= px < 64:
+                                        band[row_off + px] = color_index
+                cursor += advance
+    for row in range(7):
+        py = 16 + row
+        row_off = row * 64
+        for col in range(64):
+            bitmap[col, py] = band[row_off + col]
+
+
+def render_obituary_screen(record, total_count=None):
+    """Render Bitcoin Obituary screen with secular headstone, price, and quote/publisher."""
+    global obituary_ticker_last_x
+    if network_stats_bitmap is None or record is None:
+        return
+    network_stats_bitmap.fill(0)
+    date_label, price_usd, publisher, _, _ = record
+
+    # Row 1 (y=1..5): OBITUARY left, symmetrical #total right
+    _draw_bitmap_text(
+        network_stats_bitmap, chart_loading_font, "OBITUARY", 2, 1, STATS_WHITE, tight=True
+    )
+    if total_count is not None and total_count > 0:
+        num_str = str(int(total_count))
+        num_w, _ = _measure_bitmap_text(chart_loading_font, num_str, tight=True)
+        start_x = 62 - (5 + 1 + num_w)
+        _draw_macro_icon(network_stats_bitmap, "obituary_hash", start_x, 1)
+        _draw_bitmap_text(
+            network_stats_bitmap,
+            chart_loading_font,
+            num_str,
+            start_x + 6,
+            1,
+            STATS_RED,
+            tight=True,
+        )
+
+    # Row 2 (y=8..15): Centered 5x8 orange hero price on obituary date
+    price_txt = _format_obituary_price(price_usd)
+    pw, _ = _measure_bitmap_text(chart_header_font, price_txt, tight=True)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_header_font,
+        price_txt,
+        max(1, (64 - pw) // 2),
+        8,
+        STATS_ORANGE,
+        tight=True,
+    )
+
+    # Row 3 (y=16..22): Scrolling quote/headline ticker (default) or static publisher
+    if OBITUARY_QUOTE_TICKER_ENABLED:
+        segments = _obituary_ticker_segments(record)
+        _draw_obituary_ticker_band(network_stats_bitmap, segments, 2)
+        obituary_ticker_last_x = 2
+    else:
+        pub_txt = _truncate_obituary_static_text(
+            chart_loading_font, publisher or "UNKNOWN", max_width=60
+        )
+        if pub_txt:
+            pub_w, _ = _measure_bitmap_text(chart_loading_font, pub_txt, tight=True)
+            _draw_bitmap_text(
+                network_stats_bitmap,
+                chart_loading_font,
+                pub_txt,
+                max(1, (64 - pub_w) // 2),
+                17,
+                STATS_WHITE,
+                tight=True,
+            )
+        obituary_ticker_last_x = None
+
+    # Row 4 (y=24..30): Secular 9x7 headstone + cyan date centered together
+    dw, _ = _measure_bitmap_text(chart_loading_font, date_label, tight=True)
+    pair_w = 9 + 3 + dw
+    sx = max(1, (64 - pair_w) // 2)
+    _draw_macro_icon(network_stats_bitmap, "obituary_stone", sx, 24)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        date_label,
+        sx + 12,
+        25,
+        STATS_CYAN,
+        tight=True,
+    )
+
+
+def step_obituary_ticker(current_time):
+    """Advance the obituary quote ticker band (y=16..22) smoothly without blocking."""
+    global obituary_ticker_last_x
+    if (
+        not OBITUARY_QUOTE_TICKER_ENABLED
+        or display_mode != "obituaries"
+        or obituary_active is None
+        or network_stats_bitmap is None
+    ):
+        return False
+    elapsed = current_time - display_mode_started
+    if elapsed < OBITUARY_TICKER_PAUSE:
+        target_x = 2
+    else:
+        speed = conf_display_ticker_speed if conf_display_ticker_speed > 0 else 0.03
+        target_x = 2 - int((elapsed - OBITUARY_TICKER_PAUSE) / speed)
+    if target_x == obituary_ticker_last_x:
+        return False
+    _draw_obituary_ticker_band(
+        network_stats_bitmap, _obituary_ticker_segments(obituary_active), target_x
+    )
+    obituary_ticker_last_x = target_x
+    return True
+
+
 def render_network_stats(mode):
     """Render the active network-stats screen into the shared bitmap when changed."""
     global network_stats_render_key
@@ -4138,6 +4686,14 @@ def render_network_stats(mode):
             btc_historical_prices.get(1) if btc_historical_prices else None,
             btc_historical_prices.get(4) if btc_historical_prices else None,
         )
+    elif mode == "obituaries":
+        render_key = (
+            "obituaries",
+            obituary_active,
+            obituary_total,
+            OBITUARY_QUOTE_TICKER_ENABLED,
+            obituary_shown_count,
+        )
     else:
         return
     if render_key == network_stats_render_key:
@@ -4173,12 +4729,15 @@ def render_network_stats(mode):
         render_supply_screen(last_displayed_block_height)
     elif mode == "sats usd":
         render_sats_usd_screen(last_displayed_btc_price, btc_historical_prices)
+    elif mode == "obituaries":
+        render_obituary_screen(obituary_active, obituary_total)
     network_stats_render_key = render_key
 
 
 def update_display_mode(current_time):
     global display_mode, display_mode_started, fear_greed_visible, chart_visible
     global network_stats_visible, ath_pending_interrupt, btc_gold_history_cycle_idx
+    global obituary_shown_count
 
     gauge_ready = FEAR_GREED_ENABLED and fear_greed_value is not None
     chart_ready = conf_display_chart_enabled and (
@@ -4220,6 +4779,8 @@ def update_display_mode(current_time):
     )
     supply_ready = SUPPLY_ENABLED and block_height_ok
     sats_usd_ready = SATS_USD_ENABLED and btc_price_ok
+    obituary_ready = OBITUARY_ENABLED and obituary_active is not None
+    obituary_duration = _obituary_screen_duration(obituary_active) if obituary_ready else max(int(OBITUARY_SHOW_FOR), 1)
 
     # Thematic 4-chapter order:
     # 1. Celebrations -> 2. Market & Price -> 3. Sound Money & Macro -> 4. Network & Milestones
@@ -4240,6 +4801,7 @@ def update_display_mode(current_time):
         ("hashrate", hashrate_ready, max(int(HASHRATE_SHOW_FOR), 1)),
         ("lightning", lightning_ready, max(int(LIGHTNING_SHOW_FOR), 1)),
         ("btc history", history_ready, max(int(BTC_HISTORY_SHOW_FOR), 1)),
+        ("obituaries", obituary_ready, obituary_duration),
     )
     total_feature_duration = sum(
         duration for _, ready, duration in feature_schedule if ready
@@ -4289,6 +4851,9 @@ def update_display_mode(current_time):
     if next_mode != display_mode:
         if display_mode == "btc gold history":
             btc_gold_history_cycle_idx += 1
+        elif display_mode == "obituaries":
+            obituary_shown_count += 1
+            _pick_next_obituary()
         display_mode = next_mode
         display_mode_started = current_time
         fear_greed_visible = display_mode == "fear & greed"
@@ -4308,6 +4873,7 @@ def update_display_mode(current_time):
             "btc gold history",
             "supply",
             "sats usd",
+            "obituaries",
         )
         if fear_greed_visible:
             render_fear_greed_gauge()
@@ -4552,9 +5118,11 @@ while True:
     update_us_debt_stats(current_time)
     update_gold_stats(current_time)
     update_btc_historical_prices(current_time)
+    update_obituary_data(current_time)
     update_night_dimming(current_time)
     current_time = time.monotonic()
     update_display_mode(current_time)
+    step_obituary_ticker(current_time)
     # **Conditional Display: Ticker or Time**
     if conf_display_ticker_enabled and display_mode == "dashboard":
         # Check if it's time to fetch and scroll the ticker
@@ -4585,7 +5153,7 @@ while True:
                 update_time_display(force=True)
                 last_time_update = ticker_finished_time  # Reset time update timer
     if conf_display_enable_clock and display_mode == "dashboard":
-        # If we've just re‐enabled (current_time_display was cleared),
+        # If we've just re‑enabled (current_time_display was cleared),
         # or 5 seconds have passed, redraw the clock:
         if current_time_display is None or (current_time - last_time_update) >= 5:
             update_time_display()
@@ -4608,4 +5176,12 @@ while True:
         check_for_update_and_stage()
         last_ota_check = current_time
 
-    time.sleep(device_button_check_interval)
+    loop_sleep = device_button_check_interval
+    if (
+        display_mode == "obituaries"
+        and OBITUARY_QUOTE_TICKER_ENABLED
+        and conf_display_ticker_speed > 0
+        and conf_display_ticker_speed < loop_sleep
+    ):
+        loop_sleep = conf_display_ticker_speed
+    time.sleep(loop_sleep)

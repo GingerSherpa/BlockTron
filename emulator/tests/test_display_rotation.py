@@ -1,5 +1,6 @@
 import ast
 import json
+import random
 import time as std_time
 import unittest
 from array import array
@@ -39,6 +40,14 @@ FUNCTIONS = {
     "_format_table_price", "render_btc_price_history_screen",
     "_available_btc_gold_history_years", "render_btc_gold_history_screen",
     "render_supply_screen", "render_sats_usd_screen",
+    "_normalize_obituary_text", "_format_obituary_date", "_format_obituary_price",
+    "_select_obituary_ticker_text", "_obituary_ticker_segments",
+    "_measure_obituary_ticker_width", "_obituary_screen_duration",
+    "_truncate_obituary_static_text", "_parse_obituary_bitcoindeaths",
+    "_parse_obituary_bitcoinsdead", "fetch_obituary_batch",
+    "_pick_next_obituary", "update_obituary_data",
+    "_draw_obituary_ticker_band", "render_obituary_screen",
+    "step_obituary_ticker",
     "render_network_stats",
     "_chart_index", "_append_chart_bucket", "_reset_chart_history",
     "record_chart_price", "_chart_x", "_chart_y", "_draw_chart_line",
@@ -65,6 +74,7 @@ STATE_NAMES = {
     "MONTH_ABBR", "MACRO_ICONS",
     "GAUGE_WHITE_INDEX", "GAUGE_LABEL_INDEX",
     "TICKER_SYNC_WITH_SCREENS", "TICKER_SYNC_MIN_CHART_BUCKETS",
+    "conf_display_ticker_speed",
     "display_mode", "display_mode_started", "last_ticker_finished", "chart_visible",
     "fear_greed_visible", "fear_greed_value", "last_fear_greed_fetch",
     "last_displayed_btc_price", "last_displayed_block_height",
@@ -80,6 +90,8 @@ STATE_NAMES = {
     "gold_data", "last_gold_fetch",
     "btc_historical_prices", "last_btc_history_price_fetch",
     "btc_gold_history_cycle_idx",
+    "obituary_total", "obituary_pool", "obituary_active",
+    "obituary_shown_count", "last_obituary_fetch", "obituary_ticker_last_x",
     "network_stats_visible", "network_stats_render_key",
     "network_stats_bitmap", "network_stats_palette", "network_stats_grid",
     "api_chart_history_url", "device_id", "device_api_key",
@@ -137,6 +149,7 @@ def firmware_namespace(mock_fear_greed_fetch=True):
                     "US_DEBT_", "BTC_GOLD_", "GOLD_",
                     "BTC_PRICE_HISTORY_", "BTC_HISTORICAL_",
                     "SUPPLY_", "SATS_USD_",
+                    "OBITUARY_", "_OBITUARY_",
                 ))
                 or name in STATE_NAMES
                 or name.startswith("price_chart_")
@@ -147,6 +160,7 @@ def firmware_namespace(mock_fear_greed_fetch=True):
         "array": array,
         "gc": SimpleNamespace(collect=Mock()),
         "json": json,
+        "random": random,
         "time": SimpleNamespace(
             monotonic=lambda: 0,
             time=lambda: 1796437000,
@@ -1964,6 +1978,266 @@ class MacroSoundMoneyTests(unittest.TestCase):
         fw["time"].monotonic = lambda: 345
         fw["update_display_mode"](345)
         self.assertEqual(fw["display_mode"], "all time high")
+
+
+class BitcoinObituariesTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace()
+
+    def test_normalization_date_price_and_smart_hybrid_selection(self):
+        fw = self.firmware
+        self.assertEqual(
+            fw["_normalize_obituary_text"]("\u201cIt\u2019s over\u2026 caf\u00e9 \u2014 \u20ac100!\u201d"),
+            "IT'S OVER... CAFE - EUR 100!",
+        )
+        self.assertEqual(fw["_format_obituary_date"]("2013-12-04"), "DEC 04 2013")
+        self.assertEqual(fw["_format_obituary_date"]("2011-06-20T05:00:00Z"), "JUN 20 2011")
+        self.assertEqual(fw["_format_obituary_date"]("invalid"), "")
+
+        self.assertEqual(fw["_format_obituary_price"](0.11), "$0.11")
+        self.assertEqual(fw["_format_obituary_price"](17.51), "$18")
+        self.assertEqual(fw["_format_obituary_price"](1147.25), "$1,147")
+        self.assertEqual(fw["_format_obituary_price"](52984.74), "$52,985")
+        self.assertEqual(fw["_format_obituary_price"](1250000.0), "$1.25M")
+
+        short_quote = "IT'S A BUBBLE. I HAVEN'T BEEN ABLE TO DO IT."
+        long_quote = "A" * (fw["OBITUARY_QUOTE_MAX_CHARS"] + 25)
+        short_rec = ("DEC 04 2013", 1147.25, "BLOOMBERG", "GREENSPAN SAYS BUBBLE", short_quote)
+        long_rec = ("JUN 20 2011", 17.51, "FORBES", "SO, THAT'S THE END OF BITCOIN THEN", long_quote)
+        no_quote_rec = ("OCT 15 2010", 0.11, "UNDERGROUND ECONOMIST", "WHY BITCOIN CAN'T BE A CURRENCY", "")
+
+        # Smart Hybrid: <= 220 chars keeps full quote untouched; > 220 falls back to headline
+        self.assertEqual(fw["_select_obituary_ticker_text"](short_rec), short_quote)
+        self.assertEqual(fw["_select_obituary_ticker_text"](long_rec), "SO, THAT'S THE END OF BITCOIN THEN")
+        self.assertEqual(fw["_select_obituary_ticker_text"](no_quote_rec), "WHY BITCOIN CAN'T BE A CURRENCY")
+
+    def test_parse_primary_bitcoindeaths_and_fallback_bitcoinsdead(self):
+        fw = self.firmware
+        primary_payload = {
+            "totalObituaries": 515,
+            "records": [
+                {
+                    "title": "Greenspan Says Bitcoin a Bubble",
+                    "quote": "It\u2019s a bubble.",
+                    "publication": "Bloomberg",
+                    "statementDate": "2013-12-04",
+                    "bitcoinPriceUsd": 1147.25,
+                },
+                {
+                    "title": "Bad missing price",
+                    "statementDate": "2014-01-01",
+                    "bitcoinPriceUsd": None,
+                },
+            ],
+        }
+        parsed = fw["_parse_obituary_bitcoindeaths"](primary_payload)
+        self.assertIsNotNone(parsed)
+        total, records = parsed
+        self.assertEqual(total, 515)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(
+            records[0],
+            ("DEC 04 2013", 1147.25, "BLOOMBERG", "GREENSPAN SAYS BITCOIN A BUBBLE", "IT'S A BUBBLE."),
+        )
+
+        fallback_payload = {
+            "count": 517,
+            "first": {
+                "date": "2010-10-15",
+                "publication": "The Underground Economist",
+                "headline": "Why Bitcoin Can\u2019t Be A Currency",
+                "priceAtDeathUsd": 0.11,
+            },
+            "latest": {
+                "date": "2026-06-16",
+                "publication": "Fox Business",
+                "headline": "A Worthless Digital Asset",
+                "priceAtDeathUsd": 65616.64,
+            },
+            "recent": [
+                {
+                    "date": "2026-06-16",
+                    "publication": "Fox Business",
+                    "headline": "A Worthless Digital Asset",
+                    "priceAtDeathUsd": 65616.64,
+                }
+            ],
+        }
+        fb = fw["_parse_obituary_bitcoinsdead"](fallback_payload)
+        self.assertIsNotNone(fb)
+        fb_total, fb_records = fb
+        self.assertEqual(fb_total, 517)
+        # Duplicate between latest and recent is deduplicated
+        self.assertEqual(len(fb_records), 2)
+
+    def test_fetch_fallback_chain_and_batch_refresh_policy(self):
+        fw = self.firmware
+        empty_year_resp = Mock(status_code=200)
+        empty_year_resp.json.return_value = {"totalObituaries": 515, "records": []}
+        fail_resp = Mock(status_code=503)
+        fallback_resp = Mock(status_code=200)
+        fallback_resp.json.return_value = {
+            "count": 517,
+            "latest": {
+                "date": "2026-06-16",
+                "publication": "Fox Business",
+                "headline": "A Worthless Digital Asset",
+                "priceAtDeathUsd": 65616.64,
+            },
+        }
+        fw["matrixportal"].network.requests.get.side_effect = [
+            empty_year_resp,
+            fail_resp,
+            fallback_resp,
+        ]
+        fw["update_obituary_data"](100)
+        self.assertEqual(fw["obituary_total"], 517)
+        self.assertEqual(len(fw["obituary_pool"]), 1)
+        self.assertIsNotNone(fw["obituary_active"])
+        self.assertEqual(fw["matrixportal"].network.requests.get.call_count, 3)
+
+        # Should not refetch before 6h if batch not exhausted
+        fw["update_obituary_data"](100 + 600)
+        self.assertEqual(fw["matrixportal"].network.requests.get.call_count, 3)
+
+        # Once batch is exhausted and OBITUARY_MIN_BATCH_REFRESH has elapsed, fetches fresh batch
+        primary_resp = Mock(status_code=200)
+        primary_resp.json.return_value = {
+            "totalObituaries": 518,
+            "records": [
+                {
+                    "title": "Bitcoin Is Over",
+                    "quote": "It's over.",
+                    "publication": "Twitter",
+                    "statementDate": "2026-12-03",
+                    "bitcoinPriceUsd": 52984.74,
+                }
+            ],
+        }
+        fw["matrixportal"].network.requests.get.side_effect = [primary_resp]
+        fw["obituary_shown_count"] = len(fw["obituary_pool"])
+        fw["update_obituary_data"](100 + fw["OBITUARY_MIN_BATCH_REFRESH"])
+        self.assertEqual(fw["obituary_total"], 518)
+        self.assertEqual(fw["obituary_shown_count"], 0)
+
+    def test_render_ticker_stepping_static_fallback_and_non_religious_headstone(self):
+        fw = self.firmware
+        rec = (
+            "DEC 04 2013",
+            1147.25,
+            "BLOOMBERG",
+            "GREENSPAN SAYS BITCOIN A BUBBLE",
+            "IT'S A BUBBLE. YOU HAVE TO REALLY STRETCH YOUR IMAGINATION.",
+        )
+        fw["obituary_total"] = 515
+        fw["obituary_pool"] = [rec]
+        fw["obituary_active"] = rec
+        fw["display_mode"] = "obituaries"
+        fw["display_mode_started"] = 100.0
+
+        # Ticker enabled (default)
+        fw["OBITUARY_QUOTE_TICKER_ENABLED"] = True
+        fw["render_network_stats"]("obituaries")
+        pixels = fw["network_stats_bitmap"].pixels
+        self.assertIn(fw["STATS_WHITE"], pixels.values())
+        self.assertIn(fw["STATS_RED"], pixels.values())
+        self.assertIn(fw["STATS_ORANGE"], pixels.values())
+        self.assertIn(fw["STATS_AMBER"], pixels.values())
+        self.assertIn(fw["STATS_CYAN"], pixels.values())
+
+        # Snapshot static rows (header y=0..15, footer y=23..31)
+        static_before = {
+            (x, y): c for (x, y), c in pixels.items() if y <= 15 or y >= 23
+        }
+        band_initial = {
+            (x, y): c for (x, y), c in pixels.items() if 16 <= y <= 22 and c != 0
+        }
+        self.assertTrue(band_initial)
+
+        # During initial pause (1.2s), scroll stays anchored at x=2
+        self.assertFalse(fw["step_obituary_ticker"](100.5))
+        self.assertEqual(fw["obituary_ticker_last_x"], 2)
+
+        # After pause, ticker advances left at 0.03s/px without touching static rows
+        self.assertTrue(fw["step_obituary_ticker"](101.5))
+        self.assertLess(fw["obituary_ticker_last_x"], 2)
+        static_after = {
+            (x, y): c for (x, y), c in fw["network_stats_bitmap"].pixels.items()
+            if y <= 15 or y >= 23
+        }
+        self.assertEqual(static_before, static_after)
+
+        # Static publisher fallback when quote ticker disabled
+        fw["OBITUARY_QUOTE_TICKER_ENABLED"] = False
+        fw["obituary_active"] = (
+            "OCT 15 2010",
+            0.11,
+            "THE UNDERGROUND ECONOMIST ARCHIVE",
+            "WHY BITCOIN CAN'T BE A CURRENCY",
+            "",
+        )
+        fw["render_network_stats"]("obituaries")
+        self.assertFalse(fw["step_obituary_ticker"](105.0))
+        self.assertEqual(fw["_obituary_screen_duration"](fw["obituary_active"]), fw["OBITUARY_SHOW_FOR"])
+        band_static = {
+            (x, y): c for (x, y), c in fw["network_stats_bitmap"].pixels.items()
+            if 16 <= y <= 22 and c != 0
+        }
+        self.assertTrue(band_static)
+        self.assertTrue(all(c == fw["STATS_WHITE"] for c in band_static.values()))
+
+    def test_rotation_integration_randomizes_between_cycles_and_cloud_settings(self):
+        fw = self.firmware
+        rec_a = ("DEC 04 2013", 1147.25, "BLOOMBERG", "GREENSPAN BUBBLE", "IT'S A BUBBLE.")
+        rec_b = ("DEC 03 2026", 52984.74, "TWITTER", "BITCOIN IS OVER", "IT'S OVER.")
+        fw["obituary_total"] = 515
+        fw["obituary_pool"] = [rec_a, rec_b]
+        fw["obituary_active"] = rec_a
+        fw["fear_greed_value"] = None
+        fw["conf_display_chart_enabled"] = False
+        fw["display_mode"] = "dashboard"
+        fw["display_mode_started"] = 0
+
+        # Advance past dashboard into obituaries
+        fw["update_display_mode"](180)
+        self.assertEqual(fw["display_mode"], "obituaries")
+        dur = fw["_obituary_screen_duration"](rec_a)
+        self.assertGreaterEqual(dur, 5.0)
+        self.assertLessEqual(dur, fw["OBITUARY_TICKER_MAX_DURATION"])
+
+        # Still on obituaries just before duration elapses
+        fw["update_display_mode"](180 + dur - 0.1)
+        self.assertEqual(fw["display_mode"], "obituaries")
+
+        # Leaves obituaries, increments shown count, and rotates to the OTHER obituary
+        fw["update_display_mode"](180 + dur + 0.1)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        self.assertEqual(fw["obituary_shown_count"], 1)
+        self.assertEqual(fw["obituary_active"], rec_b)
+
+        # Cloud settings toggles for obituaries + optional quote ticker
+        function = next(
+            node for node in TREE.body
+            if isinstance(node, ast.FunctionDef) and node.name == "fetch_cloud_settings"
+        )
+        compiled = compile(ast.Module(body=[function], type_ignores=[]), str(CODE_PATH), "exec")
+        ns = firmware_namespace()
+        for statement in function.body:
+            if isinstance(statement, ast.Global):
+                for name in statement.names:
+                    ns.setdefault(name, 1)
+        ns["api_chart_history_url"] = ""
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            "conf_display_obituary_enabled": False,
+            "conf_display_obituary_quote_ticker_enabled": False,
+        }
+        ns["settings_url"] = "https://example.test/settings"
+        ns["matrixportal"].network = SimpleNamespace(fetch=Mock(return_value=response))
+        exec(compiled, ns)
+        ns["fetch_cloud_settings"]()
+        self.assertFalse(ns["OBITUARY_ENABLED"])
+        self.assertFalse(ns["OBITUARY_QUOTE_TICKER_ENABLED"])
 
 
 if __name__ == "__main__":
