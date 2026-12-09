@@ -79,13 +79,17 @@ def _evaluate_node(node: ast.AST, values: dict[str, Any]) -> Any:
         if node.id not in values:
             raise ValueError(f"unknown name: {node.id}")
         return values[node.id]
-    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+    if isinstance(node, ast.Tuple):
+        return tuple(_evaluate_node(item, values) for item in node.elts)
+    if isinstance(node, (ast.List, ast.Set)):
         return [_evaluate_node(item, values) for item in node.elts]
     if isinstance(node, ast.Dict):
-        return {
-            _evaluate_node(key, values): _evaluate_node(value, values)
-            for key, value in zip(node.keys, node.values)
-        }
+        result = {}
+        for key, value in zip(node.keys, node.values):
+            if key is None:
+                raise ValueError("unsupported dict unpacking")
+            result[_evaluate_node(key, values)] = _evaluate_node(value, values)
+        return result
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
         return -_evaluate_node(node.operand, values)
     if (
@@ -144,7 +148,10 @@ def _extract_text_layers(
         keywords = {keyword.arg: keyword.value for keyword in call.keywords if keyword.arg}
         index = len(layers)
         try:
-            position = _evaluate_node(keywords["text_position"], values)
+            raw_position = _evaluate_node(keywords["text_position"], values)
+            if not isinstance(raw_position, (list, tuple)) or len(raw_position) != 2:
+                raise TypeError("text_position must be a 2-element sequence")
+            position = [int(raw_position[0]), int(raw_position[1])]
             font = str(_evaluate_node(keywords["text_font"], values))
             color = _raw_text_color(keywords["text_color"], values)
         except (KeyError, ValueError, TypeError):
@@ -231,7 +238,7 @@ def extract_source_config(
 
         try:
             values[name] = _evaluate_node(value_node, values)
-        except ValueError:
+        except (ValueError, TypeError):
             continue
 
     layers = _extract_text_layers(tree, values)

@@ -84,6 +84,37 @@ class SourceConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "missing BTC display layers"):
             extract_source_config(minimal, require_btc_layers=True)
 
+    def test_preserves_tuples_for_tuple_keyed_dicts_and_normalizes_positions(self) -> None:
+        source = (
+            "GLOBAL_DIM_LEVEL = 8\n"
+            "PRICE_TEXT_INDEX = 0\n"
+            "ARTWORK = {(0, 0): 0xFF0000, (1, 2): 0x00FF00}\n"
+            "NESTED = {('top', (3, 4)): 0xFFFFFF}\n"
+            "matrixportal.add_text(\n"
+            "    text_position=(2, -6),\n"
+            "    text_font='/fonts/5x8-lean.bdf',\n"
+            "    text_color=0xFF4500,\n"
+            ")\n"
+        )
+        values, width, height, layers = extract_source_config(source)
+        self.assertEqual((width, height), (64, 32))
+        self.assertEqual(values["ARTWORK"], {(0, 0): 0xFF0000, (1, 2): 0x00FF00})
+        self.assertEqual(values["NESTED"], {("top", (3, 4)): 0xFFFFFF})
+        self.assertEqual(len(layers), 1)
+        self.assertIsInstance(layers[0]["position"], list)
+        self.assertEqual(layers[0]["position"], [2, -6])
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_root = Path(temp_dir)
+            fonts_root = project_root / "Source" / "fonts"
+            fonts_root.mkdir(parents=True)
+            (project_root / "Source" / "code.py").write_text(source, encoding="utf-8")
+            sample_bdf = (CODE_PATH.parent / "fonts" / "5x8-lean.bdf").read_text(encoding="latin-1")
+            (fonts_root / "5x8-lean.bdf").write_text(sample_bdf, encoding="latin-1")
+            config = build_display_config(project_root)
+            serialized = json.dumps(config)
+            self.assertIn('"position": [2, -6]', serialized)
+
     def test_reports_syntax_errors_without_importing_firmware(self) -> None:
         with self.assertRaisesRegex(ConfigError, "Source/code.py:1"):
             extract_source_config("this is not valid Python:")
