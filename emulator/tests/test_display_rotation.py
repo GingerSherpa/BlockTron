@@ -89,6 +89,8 @@ FUNCTIONS = {
     "_draw_xmas_cutscene_gingerbread", "_draw_xmas_cutscene_bells",
     "_draw_xmas_cutscene_lights", "_xmas_snowball_at", "_draw_xmas_cutscene_snowballs",
     "_draw_xmas_cutscene_cookies", "_draw_xmas_cutscene_bitcoin",
+    "_xmas_now_ns", "_xmas_anchor_ns", "_xmas_frame_due", "_xmas_set_refresh_hold",
+    "_xmas_push_frame", "_xmas_log_cutscene_stats", "xmas_hold_fetches", "xmas_next_frame_delay",
 }
 STATE_NAMES = {
     "GLOBAL_DIM_LEVEL", "active_dim_level", "last_night_dim_check",
@@ -784,19 +786,33 @@ class DisplayRotationTests(unittest.TestCase):
     def test_main_loop_records_prices_and_rotates_with_live_updates(self):
         main_loop = next(node for node in TREE.body if isinstance(node, ast.While))
         selected = []
+        def calls(node, name):
+            return (
+                isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Name)
+                and node.value.func.id == name
+            )
+
         for node in main_loop.body:
-            if isinstance(node, ast.If):
+            if isinstance(node, ast.Assign) and ast.unparse(node) == "hold_fetches = xmas_hold_fetches()":
+                selected.append(node)
+            elif isinstance(node, ast.If):
                 condition = ast.unparse(node.test)
-                if condition.startswith(("current_time - last_data_fetch",
+                if condition.startswith(("not hold_fetches and (current_time - last_data_fetch",
                                          "conf_display_ticker_enabled",
                                          "conf_display_enable_clock")):
                     selected.append(node)
-            elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
-                if isinstance(node.value.func, ast.Name) and node.value.func.id in (
-                    "update_fear_greed", "update_display_mode"
-                ):
-                    selected.append(node)
-        self.assertEqual(len(selected), 5)
+                elif condition == "not hold_fetches" and any(calls(n, "update_fear_greed") for n in node.body):
+                    # Keep only the Fear & Greed update; the other feeds are not in the harness
+                    selected.append(ast.copy_location(ast.If(
+                        test=node.test,
+                        body=[n for n in node.body if calls(n, "update_fear_greed")],
+                        orelse=[],
+                    ), node))
+            elif calls(node, "update_display_mode"):
+                selected.append(node)
+        self.assertEqual(len(selected), 6)
         compiled = compile(ast.Module(body=selected, type_ignores=[]), str(CODE_PATH), "exec")
         firmware = self.firmware
         firmware.update(
@@ -829,6 +845,14 @@ class DisplayRotationTests(unittest.TestCase):
                 firmware["matrixportal"].scroll_text.assert_not_called()
         firmware["matrixportal"].scroll_text.assert_called_once_with(0.03)
         self.assertEqual(firmware["price_chart_close"][0], 52000)
+        # While a cut scene plays, the loop does not fetch
+        firmware["fetch_data_from_api"].reset_mock()
+        firmware["display_mode"] = firmware["XMAS_CUTSCENE_MODE"]
+        firmware["update_display_mode"] = Mock()
+        firmware["current_time"] = 1000
+        firmware["time"].monotonic = lambda: 1000
+        exec(compiled, firmware)
+        firmware["fetch_data_from_api"].assert_not_called()
 
 
 class NetworkStatsAndNightDimTests(unittest.TestCase):
@@ -3104,6 +3128,74 @@ class ChristmasCutsceneTests(unittest.TestCase):
         for art, scale, left_x, bottom_y, _ in fw["XMAS_PRESENT_DROPS"]:
             column = left_x + scale * (len(art[-1]) // 2)
             self.assertNotEqual(bitmap[column, bottom_y], 0, (left_x, bottom_y))
+
+
+    def _enter_cutscene(self):
+        fw = self.firmware
+        fw["last_displayed_block_height"] = 940000
+        fw["update_display_mode"](0)
+        t = float(fw["DASHBOARD_MIN_SHOW_FOR"]) + 200
+        fw["update_display_mode"](t)
+        self.assertEqual(fw["display_mode"], fw["XMAS_CUTSCENE_MODE"])
+        return t
+
+    def test_frames_are_pushed_whole_and_auto_refresh_comes_back(self):
+        fw = self.firmware
+        display = fw["matrixportal"].display
+        display.auto_refresh = True
+        display.refresh = Mock()
+        t = self._enter_cutscene()
+        self.assertTrue(fw["step_xmas"](t))
+        self.assertFalse(display.auto_refresh)
+        self.assertTrue(fw["step_xmas"](t + fw["XMAS_CUTSCENE_FRAME_INTERVAL"]))
+        self.assertEqual(display.refresh.call_count, 2)
+        # Cut scene -> Christmas screen: still whole frames
+        t += fw["XMAS_CUTSCENE_DURATION"]
+        fw["update_display_mode"](t)
+        self.assertEqual(fw["display_mode"], "christmas")
+        self.assertTrue(fw["step_xmas"](t))
+        self.assertFalse(display.auto_refresh)
+        self.assertEqual(display.refresh.call_count, 3)
+        # The frame-rate line is logged when the cut scene ends
+        logged = [str(c.args[0]) for c in fw["timed_print"].call_args_list if c.args]
+        self.assertTrue(any(line.startswith("Cut scene sleigh: 2 frames") for line in logged), logged)
+        # Christmas -> cut scene -> next screen: auto-refresh is back on
+        t += fw["XMAS_SHOW_FOR"]
+        fw["update_display_mode"](t)
+        self.assertEqual(fw["display_mode"], fw["XMAS_CUTSCENE_MODE"])
+        t += fw["XMAS_CUTSCENE_DURATION"]
+        fw["update_display_mode"](t)
+        self.assertNotIn(fw["display_mode"], ("christmas", fw["XMAS_CUTSCENE_MODE"]))
+        fw["step_xmas"](t)
+        self.assertTrue(display.auto_refresh)
+
+    def test_nanosecond_clock_keeps_frames_moving_at_long_uptime(self):
+        fw = self.firmware
+        t = self._enter_cutscene()
+        clock = [7 * 86400 * 1000000000]
+        fw["time"].monotonic_ns = lambda: clock[0]
+        steps = 0
+        for _ in range(20):
+            # The float clock is stuck at one value, as it is after a week of uptime
+            if fw["step_xmas"](t):
+                steps += 1
+            clock[0] += 50000000
+        self.assertEqual(steps, 20)
+        elapsed = (clock[0] - fw["xmas_cutscene_started_ns"]) / 1e9
+        self.assertAlmostEqual(elapsed, 1.0, places=6)
+
+    def test_loop_sleeps_until_next_frame_and_holds_fetches(self):
+        fw = self.firmware
+        fw["update_display_mode"](0)
+        self.assertFalse(fw["xmas_hold_fetches"]())
+        t = self._enter_cutscene()
+        self.assertTrue(fw["xmas_hold_fetches"]())
+        self.assertEqual(fw["xmas_next_frame_delay"](t), 0.0)
+        fw["step_xmas"](t)
+        self.assertAlmostEqual(fw["xmas_next_frame_delay"](t + 0.02), fw["XMAS_CUTSCENE_FRAME_INTERVAL"] - 0.02)
+        self.assertEqual(fw["xmas_next_frame_delay"](t + 1.0), 0.0)
+        fw["XMAS_HOLD_FETCHES_IN_CUTSCENE"] = False
+        self.assertFalse(fw["xmas_hold_fetches"]())
 
 
 if __name__ == "__main__":

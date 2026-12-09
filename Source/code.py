@@ -449,7 +449,10 @@ XMAS_PRESENTS = (
 # Short full-screen animations when the dashboard hands off to the screen
 # rotation and when the rotation returns to the dashboard (season only).
 XMAS_CUTSCENES_ENABLED = True
-XMAS_CUTSCENE_DURATION = 3.5       # Seconds per cut scene
+XMAS_CUTSCENE_DURATION = 6.0       # Seconds per cut scene
+XMAS_CUTSCENE_FRAME_INTERVAL = 0.05  # Seconds between cut scene frames (20 fps target)
+XMAS_HOLD_FETCHES_IN_CUTSCENE = True  # Wait to fetch data until a cut scene ends, so it never freezes
+XMAS_LOG_FPS = True               # Log the frame rate of each cut scene on the serial console
 XMAS_CUTSCENE_MODE = "xmas cutscene"
 XMAS_CUTSCENE_EVERY_SCREEN = True  # True: between every screen; False: only around the dashboard
 # Played in turn, so consecutive cut scenes always differ
@@ -1071,6 +1074,10 @@ xmas_dash_last_frame = None
 xmas_cutscene_index = 0        # Next entry of XMAS_CUTSCENES to play
 xmas_cutscene_kind = None      # Cut scene playing now
 xmas_cutscene_next = None      # Screen to show after the cut scene
+xmas_cutscene_started_ns = None  # Cut scene start on the nanosecond animation clock
+xmas_screen_started_ns = None    # Christmas screen start on the nanosecond animation clock
+xmas_refresh_held = False        # True while auto-refresh is off for whole-frame updates
+xmas_cutscene_stats = None       # [frames, draw ns total, draw ns max, longest gap ns]
 xmas_cutscene_seeds = None     # list of [x, y, speed, sway_phase] for cut-scene snow
 xmas_cutscene_last_frame = None
 display_mode = "dashboard"
@@ -5957,6 +5964,7 @@ def _xmas_reset_flake(flake, anywhere):
 def render_xmas_screen(today):
     """Draw the static Christmas scene and reset the snow/sleigh animation state."""
     global xmas_scene, xmas_pile, xmas_flakes, xmas_dynamic_pixels, xmas_last_frame
+    global xmas_screen_started_ns
     if network_stats_bitmap is None or today is None:
         return
     bitmap = network_stats_bitmap
@@ -6020,6 +6028,7 @@ def render_xmas_screen(today):
         xmas_flakes.append(flake)
     xmas_dynamic_pixels = []
     xmas_last_frame = None
+    xmas_screen_started_ns = None
 
 
 def _xmas_settle(column):
@@ -6035,20 +6044,111 @@ def _xmas_settle(column):
     network_stats_bitmap[column, row] = STATS_WHITE
 
 
+def _xmas_now_ns(current_time):
+    """Animation clock in integer nanoseconds.
+
+    CircuitPython floats keep only about 22 bits, so time.monotonic() gets coarse as
+    uptime grows (about 20 ms after a day, 150 ms after a week) and animation would
+    stutter. Use monotonic_ns() where the firmware has it.
+    """
+    clock_ns = getattr(time, "monotonic_ns", None)
+    if clock_ns is not None:
+        return clock_ns()
+    return int(current_time * 1000000000)
+
+
+def _xmas_anchor_ns(now_ns, current_time):
+    """Start of the current display mode on the nanosecond clock."""
+    return now_ns - int(max(current_time - display_mode_started, 0.0) * 1000000000)
+
+
+def _xmas_frame_due(last_ns, now_ns, interval):
+    return last_ns is None or now_ns - last_ns >= int(interval * 750000000)
+
+
+def _xmas_set_refresh_hold(hold):
+    """Turn display auto-refresh off (hold=True) or back on.
+
+    With auto-refresh on, displayio can push a frame to the panel while it is only half
+    drawn, which shows as flicker. While held, each finished frame is pushed once.
+    """
+    global xmas_refresh_held
+    if hold == xmas_refresh_held:
+        return
+    display = getattr(matrixportal, "display", None)
+    if display is None:
+        return
+    try:
+        display.auto_refresh = not hold
+    except Exception as e:
+        timed_print("Christmas refresh hold failed:", e)
+        return
+    xmas_refresh_held = hold
+
+
+def _xmas_push_frame():
+    """Send a finished frame to the panel while auto-refresh is held."""
+    if not xmas_refresh_held:
+        return
+    refresh = getattr(getattr(matrixportal, "display", None), "refresh", None)
+    if refresh is not None:
+        try:
+            refresh()
+        except Exception:
+            pass
+
+
+def xmas_hold_fetches():
+    """True while a cut scene plays, so slow network fetches wait until it ends."""
+    return XMAS_ENABLED and XMAS_HOLD_FETCHES_IN_CUTSCENE and display_mode == XMAS_CUTSCENE_MODE
+
+
+def xmas_next_frame_delay(current_time):
+    """Seconds until the running Christmas animation wants its next frame."""
+    if display_mode == XMAS_CUTSCENE_MODE:
+        last_ns, interval = xmas_cutscene_last_frame, XMAS_CUTSCENE_FRAME_INTERVAL
+    elif display_mode == "christmas":
+        last_ns, interval = xmas_last_frame, XMAS_FRAME_INTERVAL
+    else:
+        last_ns, interval = xmas_dash_last_frame, XMAS_FRAME_INTERVAL
+    if last_ns is None:
+        return 0.0
+    wait = interval - (_xmas_now_ns(current_time) - last_ns) / 1000000000
+    return min(max(wait, 0.0), interval)
+
+
+def _xmas_log_cutscene_stats(current_time):
+    stats = xmas_cutscene_stats
+    if not XMAS_LOG_FPS or stats is None or stats[0] == 0 or xmas_cutscene_started_ns is None:
+        return
+    frames = stats[0]
+    shown_for = (_xmas_now_ns(current_time) - xmas_cutscene_started_ns) / 1000000000
+    fps = frames / shown_for if shown_for > 0 else 0.0
+    timed_print(
+        f"Cut scene {xmas_cutscene_kind}: {frames} frames in {shown_for:.1f}s ({fps:.1f} fps), "
+        f"draw avg {stats[1] // frames // 1000000} ms max {stats[2] // 1000000} ms, "
+        f"longest gap {stats[3] // 1000000} ms"
+    )
+
+
 def _step_xmas_screen(current_time):
-    global xmas_last_frame, xmas_dynamic_pixels
+    global xmas_last_frame, xmas_dynamic_pixels, xmas_screen_started_ns
     if network_stats_bitmap is None or xmas_scene is None or xmas_flakes is None:
         return False
-    if xmas_last_frame is not None and current_time - xmas_last_frame < XMAS_FRAME_INTERVAL * 0.75:
+    now_ns = _xmas_now_ns(current_time)
+    if not _xmas_frame_due(xmas_last_frame, now_ns, XMAS_FRAME_INTERVAL):
         return False
-    dt = 0.0 if xmas_last_frame is None else min(current_time - xmas_last_frame, 0.25)
-    xmas_last_frame = current_time
+    dt = 0.0 if xmas_last_frame is None else min((now_ns - xmas_last_frame) / 1000000000, 0.25)
+    xmas_last_frame = now_ns
+    if xmas_screen_started_ns is None:
+        xmas_screen_started_ns = _xmas_anchor_ns(now_ns, current_time)
+    _xmas_set_refresh_hold(True)
     bitmap = network_stats_bitmap
     scene = xmas_scene
     for px, py in xmas_dynamic_pixels:
         bitmap[px, py] = scene[py * 64 + px]
     drawn = []
-    elapsed = current_time - display_mode_started
+    elapsed = (now_ns - xmas_screen_started_ns) / 1000000000
     sway_tick = int(elapsed * 4)
 
     for flake in xmas_flakes:
@@ -6079,6 +6179,7 @@ def _step_xmas_screen(current_time):
             frame = XMAS_SLEIGH_FRAMES[int(elapsed * 6) % len(XMAS_SLEIGH_FRAMES)]
             _draw_xmas_art(bitmap, frame, sleigh_x, sleigh_y, drawn)
     xmas_dynamic_pixels = drawn
+    _xmas_push_frame()
     return True
 
 
@@ -6086,17 +6187,18 @@ def _step_xmas_dashboard_snow(current_time):
     global xmas_dash_flakes, xmas_dash_last_frame
     if xmas_snow_bitmap is None or not xmas_in_season or not XMAS_DASHBOARD_SNOW:
         return False
-    if xmas_dash_last_frame is not None and current_time - xmas_dash_last_frame < XMAS_FRAME_INTERVAL * 0.75:
+    now_ns = _xmas_now_ns(current_time)
+    if not _xmas_frame_due(xmas_dash_last_frame, now_ns, XMAS_FRAME_INTERVAL):
         return False
-    dt = 0.0 if xmas_dash_last_frame is None else min(current_time - xmas_dash_last_frame, 0.25)
-    xmas_dash_last_frame = current_time
+    dt = 0.0 if xmas_dash_last_frame is None else min((now_ns - xmas_dash_last_frame) / 1000000000, 0.25)
+    xmas_dash_last_frame = now_ns
     if xmas_dash_flakes is None:
         xmas_dash_flakes = []
         for _ in range(max(int(XMAS_DASHBOARD_SNOWFLAKES), 0)):
             flake = [0, 0.0, 0.0, 0, STATS_WHITE, -1, -1]
             _xmas_reset_flake(flake, True)
             xmas_dash_flakes.append(flake)
-    sway_tick = int(current_time * 4)
+    sway_tick = now_ns // 250000000
     for flake in xmas_dash_flakes:
         if flake[5] >= 0:
             xmas_snow_bitmap[flake[5], flake[6]] = 0
@@ -6155,6 +6257,7 @@ def _xmas_cutscene_wanted(from_mode, to_mode):
 def start_xmas_cutscene():
     """Pick the next cut scene in turn and reset its snow."""
     global xmas_cutscene_kind, xmas_cutscene_index, xmas_cutscene_seeds, xmas_cutscene_last_frame
+    global xmas_cutscene_started_ns, xmas_cutscene_stats
     xmas_cutscene_kind = XMAS_CUTSCENES[xmas_cutscene_index % len(XMAS_CUTSCENES)]
     xmas_cutscene_index += 1
     seeds = []
@@ -6164,6 +6267,8 @@ def start_xmas_cutscene():
         )
     xmas_cutscene_seeds = seeds
     xmas_cutscene_last_frame = None
+    xmas_cutscene_started_ns = None
+    xmas_cutscene_stats = [0, 0, 0, 0] if XMAS_LOG_FPS else None
     if network_stats_bitmap is not None:
         network_stats_bitmap.fill(0)
 
@@ -6226,17 +6331,18 @@ def _draw_xmas_cutscene_santa(bitmap, elapsed):
     rise = min(elapsed / 0.6, 1.0)
     santa_y = 32 - int(rise * 25)
     _draw_xmas_art(bitmap, XMAS_SANTA_ART, santa_x, santa_y)
+    beat = elapsed % 3.0  # Laugh and wink again every 3 s
     laughs = 0
     for idx in range(3):
-        if elapsed >= 0.8 + idx * 0.6:
+        if beat >= 0.8 + idx * 0.6:
             laughs = idx + 1
-    mouth_open = laughs > 0 and elapsed - (0.8 + (laughs - 1) * 0.6) < 0.35
+    mouth_open = laughs > 0 and beat - (0.8 + (laughs - 1) * 0.6) < 0.35
     if mouth_open:
         for mouth_x, mouth_y in XMAS_SANTA_MOUTH:
             py = santa_y + mouth_y
             if 0 <= py < 32:
                 bitmap[santa_x + mouth_x, py] = 0
-    if 2.5 <= elapsed < 2.9:
+    if 2.5 <= beat < 2.9:
         wink_x, wink_y = XMAS_SANTA_EYES[1]
         if 0 <= santa_y + wink_y < 32:
             bitmap[santa_x + wink_x, santa_y + wink_y] = STATS_SKIN
@@ -6598,10 +6704,13 @@ def _draw_xmas_cutscene_snowballs(bitmap, elapsed):
                 bitmap[column, row] = STATS_DIM
     left_duck = 0
     right_duck = 0
-    throws = ((0.2, True), (1.2, False), (2.1, True), (2.1, False))
-    for start, from_left in throws:
+    throws = (
+        (0.2, True, False), (1.2, False, False), (2.2, True, False),
+        (3.1, False, False), (4.2, True, True), (4.2, False, True),
+    )
+    for start, from_left, mid_air in throws:
         position = _xmas_snowball_at(start, from_left, elapsed)
-        collide = start >= 2.1 and elapsed - start >= 0.45
+        collide = mid_air and elapsed - start >= 0.45
         if position is not None and not collide:
             _xmas_rect(bitmap, position[0], position[1], 2, 2, STATS_WHITE)
             if elapsed - start > 0.6:
@@ -6609,7 +6718,7 @@ def _draw_xmas_cutscene_snowballs(bitmap, elapsed):
                     right_duck = 2
                 else:
                     left_duck = 2
-        if not collide and position is None and 0 < elapsed - start - 0.9 < 0.35 and start < 2.0:
+        if not mid_air and position is None and 0 < elapsed - start - 0.9 < 0.35:
             splat_x = 50 if from_left else 13
             frame_no = int(elapsed * 12)
             for idx in range(8):
@@ -6619,7 +6728,7 @@ def _draw_xmas_cutscene_snowballs(bitmap, elapsed):
                     16 + _xmas_noise(idx, 6, frame_no) % 4,
                     STATS_WHITE if idx % 2 else STATS_DIM,
                 )
-    burst = elapsed - 2.55
+    burst = elapsed - 4.65
     if 0 <= burst < 0.9:
         radius = int(burst * 10)
         for idx in range(10):
@@ -6639,7 +6748,7 @@ def _draw_xmas_cutscene_cookies(bitmap, elapsed):
     _draw_xmas_centered(bitmap, chart_header_font, "FOR SANTA", 32, 1, STATS_AMBER)
     # Santa eats the cookies right to left: two bites each, then only crumbs
     for idx, (cookie_x, cookie_y) in enumerate(((13, 20), (24, 19), (35, 20))):
-        stage = int(max(elapsed - 0.5, 0.0) / 0.4) - (2 - idx) * 3
+        stage = int(max(elapsed - 0.5, 0.0) / 0.5) - (2 - idx) * 3
         stage = max(0, min(stage, 3))
         if stage >= 3:
             for crumb_dx, crumb_dy in ((-3, 4), (0, 3), (2, 4), (4, 3)):
@@ -6691,16 +6800,21 @@ def _draw_xmas_cutscene_bitcoin(bitmap, elapsed):
 
 
 def _step_xmas_cutscene(current_time):
-    global xmas_cutscene_last_frame
+    global xmas_cutscene_last_frame, xmas_cutscene_started_ns
     if network_stats_bitmap is None or xmas_cutscene_kind is None or xmas_cutscene_seeds is None:
         return False
-    if (
-        xmas_cutscene_last_frame is not None
-        and current_time - xmas_cutscene_last_frame < XMAS_FRAME_INTERVAL * 0.75
-    ):
+    now_ns = _xmas_now_ns(current_time)
+    if not _xmas_frame_due(xmas_cutscene_last_frame, now_ns, XMAS_CUTSCENE_FRAME_INTERVAL):
         return False
-    xmas_cutscene_last_frame = current_time
-    elapsed = max(current_time - display_mode_started, 0.0)
+    stats = xmas_cutscene_stats
+    if stats is not None and xmas_cutscene_last_frame is not None:
+        stats[3] = max(stats[3], now_ns - xmas_cutscene_last_frame)
+    xmas_cutscene_last_frame = now_ns
+    if xmas_cutscene_started_ns is None:
+        xmas_cutscene_started_ns = _xmas_anchor_ns(now_ns, current_time)
+    elapsed = max((now_ns - xmas_cutscene_started_ns) / 1000000000, 0.0)
+    # Draw the whole frame with auto-refresh off, then push it once: no half-drawn frames
+    _xmas_set_refresh_hold(True)
     bitmap = network_stats_bitmap
     bitmap.fill(0)
     if xmas_cutscene_kind == "sleigh":
@@ -6735,6 +6849,12 @@ def _step_xmas_cutscene(current_time):
         _draw_xmas_cutscene_bitcoin(bitmap, elapsed)
     else:
         _draw_xmas_cutscene_blizzard(bitmap, elapsed)
+    _xmas_push_frame()
+    if stats is not None:
+        draw_ns = _xmas_now_ns(current_time) - now_ns
+        stats[0] += 1
+        stats[1] += draw_ns
+        stats[2] = max(stats[2], draw_ns)
     return True
 
 
@@ -6760,6 +6880,8 @@ def step_xmas(current_time):
         return _step_xmas_screen(current_time)
     if display_mode == XMAS_CUTSCENE_MODE:
         return _step_xmas_cutscene(current_time)
+    if xmas_refresh_held:
+        _xmas_set_refresh_hold(False)
     if display_mode == "dashboard":
         return _step_xmas_dashboard_snow(current_time)
     return False
@@ -7052,6 +7174,7 @@ def update_display_mode(current_time):
 
     if next_mode != display_mode:
         if display_mode == XMAS_CUTSCENE_MODE:
+            _xmas_log_cutscene_stats(current_time)
             xmas_cutscene_kind = None
         if display_mode == "btc gold history":
             btc_gold_history_cycle_idx += 1
@@ -7266,11 +7389,14 @@ ota_download_stage_if_needed()
 # -----------------------------------------------------------------------------
 while True:
     current_time = time.monotonic()
+    # Network fetches block for seconds; let a running cut scene finish first
+    hold_fetches = xmas_hold_fetches()
 
-    maybe_backfill_chart_history(current_time)
+    if not hold_fetches:
+        maybe_backfill_chart_history(current_time)
 
     # Fetch market data periodically
-    if (
+    if not hold_fetches and (
         (current_time - last_data_fetch >= conf_api_btc_price_refresh_interval)
         or (last_displayed_btc_price is None)
         or (last_displayed_block_height is None)
@@ -7322,17 +7448,18 @@ while True:
                 matrixportal.set_text("Err", MOSCOW_TEXT_INDEX)
                 last_displayed_moscow_time = None
         last_data_fetch = current_time
-    update_fear_greed(current_time)
-    update_mempool_fees(current_time)
-    update_difficulty_adjustment(current_time)
-    update_hashrate_stats(current_time)
-    update_lightning_stats(current_time)
-    update_zap_stats(current_time)
-    update_btc_ath(current_time)
-    update_us_debt_stats(current_time)
-    update_gold_stats(current_time)
-    update_btc_historical_prices(current_time)
-    update_obituary_data(current_time)
+    if not hold_fetches:
+        update_fear_greed(current_time)
+        update_mempool_fees(current_time)
+        update_difficulty_adjustment(current_time)
+        update_hashrate_stats(current_time)
+        update_lightning_stats(current_time)
+        update_zap_stats(current_time)
+        update_btc_ath(current_time)
+        update_us_debt_stats(current_time)
+        update_gold_stats(current_time)
+        update_btc_historical_prices(current_time)
+        update_obituary_data(current_time)
     update_night_dimming(current_time)
     current_time = time.monotonic()
     update_display_mode(current_time)
@@ -7382,15 +7509,16 @@ while True:
             matrixportal.set_text("", TIME_TEXT_INDEX)
             current_time_display = None
     # Periodically fetch cloud settings
-    if current_time - last_settings_fetch >= api_settings_refresh_interval:
+    if not hold_fetches and current_time - last_settings_fetch >= api_settings_refresh_interval:
         fetch_cloud_settings()
         update_night_dimming(current_time, force=True)
         last_settings_fetch = current_time
     # Check for garbage collection
-    maybe_collect_garbage(current_time)
+    if not hold_fetches:
+        maybe_collect_garbage(current_time)
 
     # Periodic OTA check
-    if OTA_ENABLED and (current_time - last_ota_check) >= OTA_CHECK_INTERVAL:
+    if not hold_fetches and OTA_ENABLED and (current_time - last_ota_check) >= OTA_CHECK_INTERVAL:
         check_for_update_and_stage()
         last_ota_check = current_time
 
@@ -7402,6 +7530,9 @@ while True:
         and conf_display_ticker_speed < loop_sleep
     ):
         loop_sleep = conf_display_ticker_speed
-    if xmas_animating() and 0 < XMAS_FRAME_INTERVAL < loop_sleep:
-        loop_sleep = XMAS_FRAME_INTERVAL
+    if xmas_animating():
+        # Sleep only until the next animation frame is due
+        frame_wait = xmas_next_frame_delay(time.monotonic())
+        if frame_wait < loop_sleep:
+            loop_sleep = frame_wait
     time.sleep(loop_sleep)
