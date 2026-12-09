@@ -1,5 +1,6 @@
 import ast
 import json
+import math
 import random
 import time as std_time
 import unittest
@@ -72,6 +73,22 @@ FUNCTIONS = {
     "fetch_chart_history", "maybe_backfill_chart_history",
     "_format_fgi_title_label", "_parse_displayed_price_float",
     "reconcile_ticker_message",
+    "_update_xmas_snow_palette", "_xmas_day_of_year", "_xmas_today",
+    "_xmas_date_in_season", "update_xmas_season", "_xmas_days_left",
+    "_draw_xmas_art", "_draw_xmas_centered", "_xmas_reset_flake",
+    "render_xmas_screen", "_xmas_settle", "_step_xmas_screen",
+    "_step_xmas_dashboard_snow", "xmas_animating", "step_xmas",
+    "_draw_xmas_art_scaled", "_xmas_cutscene_wanted", "start_xmas_cutscene",
+    "_draw_xmas_cutscene_snow", "_draw_xmas_cutscene_sleigh",
+    "_draw_xmas_cutscene_presents", "_draw_xmas_cutscene_santa", "_xmas_noise",
+    "_draw_xmas_cutscene_blizzard", "_step_xmas_cutscene",
+    "_xmas_rect", "_xmas_circle", "_xmas_set", "_xmas_sky",
+    "_draw_xmas_cutscene_fireplace", "_xmas_slope_y", "_draw_xmas_cutscene_skiing",
+    "_draw_xmas_cutscene_cocoa", "_draw_xmas_cutscene_snowman",
+    "_draw_xmas_cutscene_aurora", "_draw_xmas_cutscene_skating",
+    "_draw_xmas_cutscene_gingerbread", "_draw_xmas_cutscene_bells",
+    "_draw_xmas_cutscene_lights", "_xmas_snowball_at", "_draw_xmas_cutscene_snowballs",
+    "_draw_xmas_cutscene_cookies", "_draw_xmas_cutscene_bitcoin",
 }
 STATE_NAMES = {
     "GLOBAL_DIM_LEVEL", "active_dim_level", "last_night_dim_check",
@@ -119,6 +136,9 @@ class Bitmap:
         self.pixels.clear()
         self.clear_count += 1
 
+    def __getitem__(self, position):
+        return self.pixels.get(position, 0)
+
     def __setitem__(self, position, color):
         column, row = position
         if not (0 <= column < 64 and 0 <= row < 32):
@@ -162,6 +182,7 @@ def firmware_namespace(mock_fear_greed_fetch=True):
                     "BTC_PRICE_HISTORY_", "BTC_HISTORICAL_",
                     "SUPPLY_", "SATS_USD_",
                     "OBITUARY_", "_OBITUARY_", "ZAP_",
+                    "XMAS_", "xmas_",
                 ))
                 or name in STATE_NAMES
                 or name.startswith("price_chart_")
@@ -173,6 +194,7 @@ def firmware_namespace(mock_fear_greed_fetch=True):
         "gc": SimpleNamespace(collect=Mock()),
         "json": json,
         "random": random,
+        "math": math,
         "os": SimpleNamespace(getenv=Mock(return_value="")),
         "time": SimpleNamespace(
             monotonic=lambda: 0,
@@ -2796,6 +2818,292 @@ class NostrZapNotifierTests(unittest.TestCase):
         fw["ZAP_PREVIEW_ALERT"] = (2100, "CHESTER", "GM")
         fw["update_display_mode"](20)
         self.assertEqual(fw["display_mode"], "zap alert")
+
+
+class ChristmasThemeTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace()
+
+    def _set_date(self, month, day, year=2026):
+        self.firmware["get_local_time_struct"].return_value = SimpleNamespace(
+            tm_year=year, tm_mon=month, tm_mday=day, tm_hour=12, tm_min=0
+        )
+
+    def test_season_window_unsynced_clock_and_wraparound(self):
+        fw = self.firmware
+        self._set_date(6, 15)
+        self.assertFalse(fw["update_xmas_season"](0, force=True))
+        self._set_date(12, 8)
+        self.assertTrue(fw["update_xmas_season"](0, force=True))
+        self._set_date(12, 27)
+        self.assertFalse(fw["update_xmas_season"](0, force=True))
+        self._set_date(12, 8, year=2000)
+        self.assertFalse(fw["update_xmas_season"](0, force=True))
+        fw["XMAS_SEASON_START"] = (12, 20)
+        fw["XMAS_SEASON_END"] = (1, 6)
+        self._set_date(1, 2)
+        self.assertTrue(fw["update_xmas_season"](0, force=True))
+        fw["XMAS_ENABLED"] = False
+        self.assertFalse(fw["update_xmas_season"](0, force=True))
+
+    def test_season_check_is_cached_between_intervals(self):
+        fw = self.firmware
+        self._set_date(12, 8)
+        self.assertTrue(fw["update_xmas_season"](0))
+        self._set_date(6, 15)
+        self.assertTrue(fw["update_xmas_season"](30))
+        self.assertFalse(fw["update_xmas_season"](30 + fw["XMAS_SEASON_CHECK_INTERVAL"]))
+
+    def test_days_left_countdown(self):
+        days_left = self.firmware["_xmas_days_left"]
+        self.assertEqual(days_left((12, 8)), 17)
+        self.assertEqual(days_left((12, 24)), 1)
+        self.assertEqual(days_left((12, 25)), 0)
+        self.assertEqual(days_left((12, 26)), 0)
+        self.assertEqual(days_left((11, 30)), 25)
+        self.assertEqual(days_left((1, 2)), 0)
+
+    def test_rotation_shows_christmas_in_season_only(self):
+        fw = self.firmware
+        fw["XMAS_CUTSCENES_ENABLED"] = False
+        fw["conf_display_chart_enabled"] = False
+        fw["FEAR_GREED_ENABLED"] = False
+        self._set_date(12, 8)
+        fw["update_display_mode"](0)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        dashboard_for = fw["FEAR_GREED_SHOW_EVERY"] - fw["XMAS_SHOW_FOR"]
+        fw["update_display_mode"](dashboard_for)
+        self.assertEqual(fw["display_mode"], "christmas")
+        self.assertFalse(fw["network_stats_grid"].hidden)
+        self.assertGreater(len(fw["network_stats_bitmap"].pixels), 200)
+        fw["update_display_mode"](dashboard_for + fw["XMAS_SHOW_FOR"])
+        self.assertEqual(fw["display_mode"], "dashboard")
+
+        out_of_season = firmware_namespace()
+        out_of_season["conf_display_chart_enabled"] = False
+        out_of_season["FEAR_GREED_ENABLED"] = False
+        for t in range(0, 400, 10):
+            out_of_season["update_display_mode"](t)
+            self.assertNotEqual(out_of_season["display_mode"], "christmas")
+
+    def test_animation_keeps_scene_intact_for_every_date_variant(self):
+        for date in ((12, 8), (12, 24), (12, 25)):
+            fw = firmware_namespace()
+            random.seed(3)
+            fw["XMAS_PREVIEW_DATE"] = date
+            fw["display_mode"] = "christmas"
+            fw["display_mode_started"] = 0.0
+            fw["render_network_stats"]("christmas")
+            scene = bytes(fw["xmas_scene"])
+            bitmap = fw["network_stats_bitmap"]
+            moving = {
+                (fw["XMAS_TREE_X"] + lx, fw["XMAS_TREE_Y"] + ly) for lx, ly in fw["XMAS_LIGHTS"]
+            }
+            moving.add((
+                fw["XMAS_TREE_X"] + fw["XMAS_STAR_CENTER"][0],
+                fw["XMAS_TREE_Y"] + fw["XMAS_STAR_CENTER"][1],
+            ))
+            for frame in range(300):
+                self.assertTrue(fw["_step_xmas_screen"](frame * 0.08))
+                for y in range(8, 32):
+                    for x in range(64):
+                        if (x, y) in moving:
+                            continue
+                        before = scene[y * 64 + x]
+                        now = bitmap[x, y]
+                        if before:
+                            self.assertEqual(now, before, f"{date} frame {frame} pixel {(x, y)}")
+                        else:
+                            self.assertIn(now, (0, fw["STATS_WHITE"], fw["STATS_DIM"]))
+            self.assertLessEqual(max(fw["xmas_pile"]), fw["XMAS_SNOW_PILE_MAX"])
+            # A long stall between frames moves flakes by at most the clamped step
+            self.assertTrue(fw["_step_xmas_screen"](300 * 0.08 + 30))
+
+    def test_frames_are_rate_limited(self):
+        fw = self.firmware
+        fw["XMAS_PREVIEW_DATE"] = (12, 8)
+        fw["display_mode"] = "christmas"
+        fw["display_mode_started"] = 0.0
+        fw["render_network_stats"]("christmas")
+        self.assertTrue(fw["step_xmas"](1.0))
+        self.assertFalse(fw["step_xmas"](1.0 + fw["XMAS_FRAME_INTERVAL"] / 2))
+        self.assertFalse(fw["step_xmas"](1.0 + fw["XMAS_FRAME_INTERVAL"] * 0.7))
+        self.assertTrue(fw["step_xmas"](1.0 + fw["XMAS_FRAME_INTERVAL"]))
+        self.assertTrue(fw["xmas_animating"]())
+
+    def test_dashboard_snow_layer_visibility_and_flakes(self):
+        fw = self.firmware
+        fw["XMAS_CUTSCENES_ENABLED"] = False
+        snow_grid = SimpleNamespace(hidden=True)
+        fw["xmas_snow_grid"] = snow_grid
+        fw["xmas_snow_bitmap"] = Bitmap()
+        fw["matrixportal"].display.root_group.append(snow_grid)
+        fw["conf_display_chart_enabled"] = False
+        fw["FEAR_GREED_ENABLED"] = False
+
+        self._set_date(6, 15)
+        fw["update_display_mode"](0)
+        self.assertTrue(snow_grid.hidden)
+        self.assertFalse(fw["step_xmas"](1))
+
+        self._set_date(12, 8)
+        fw["update_xmas_season"](0, force=True)
+        fw["update_display_mode"](1)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        self.assertFalse(snow_grid.hidden)
+        for frame in range(100):
+            fw["step_xmas"](2 + frame * 0.08)
+        lit = [pos for pos, value in fw["xmas_snow_bitmap"].pixels.items() if value]
+        self.assertLessEqual(len(lit), fw["XMAS_DASHBOARD_SNOWFLAKES"])
+
+        dashboard_for = fw["FEAR_GREED_SHOW_EVERY"] - fw["XMAS_SHOW_FOR"]
+        fw["update_display_mode"](dashboard_for + 1)
+        self.assertEqual(fw["display_mode"], "christmas")
+        self.assertTrue(snow_grid.hidden)
+
+        fw["XMAS_DASHBOARD_SNOW"] = False
+        fw["update_display_mode"](dashboard_for + 1 + fw["XMAS_SHOW_FOR"])
+        self.assertEqual(fw["display_mode"], "dashboard")
+        self.assertTrue(snow_grid.hidden)
+
+    def test_snow_palette_follows_night_dimming(self):
+        fw = self.firmware
+        fw["xmas_snow_palette"] = [0, 0]
+        fw["apply_dim_level"](3)
+        self.assertEqual(
+            fw["xmas_snow_palette"][1], fw["dim_color"](fw["XMAS_DASHBOARD_SNOW_COLOR"], 3)
+        )
+
+
+class ChristmasCutsceneTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace()
+        self.firmware["conf_display_chart_enabled"] = False
+        self.firmware["FEAR_GREED_ENABLED"] = False
+        self.firmware["get_local_time_struct"].return_value = SimpleNamespace(
+            tm_year=2026, tm_mon=12, tm_mday=8, tm_hour=12, tm_min=0
+        )
+
+    def test_dashboard_only_mode_brackets_the_rotation(self):
+        fw = self.firmware
+        fw["XMAS_CUTSCENE_EVERY_SCREEN"] = False
+        fw["last_displayed_block_height"] = 940000
+        fw["update_display_mode"](0)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        t = float(fw["DASHBOARD_MIN_SHOW_FOR"]) + 200
+        fw["update_display_mode"](t)
+        self.assertEqual(fw["display_mode"], fw["XMAS_CUTSCENE_MODE"])
+        self.assertEqual(fw["xmas_cutscene_kind"], "sleigh")
+        self.assertFalse(fw["network_stats_grid"].hidden)
+        fw["update_display_mode"](t + fw["XMAS_CUTSCENE_DURATION"] - 0.1)
+        self.assertEqual(fw["display_mode"], fw["XMAS_CUTSCENE_MODE"])
+        t += fw["XMAS_CUTSCENE_DURATION"]
+        fw["update_display_mode"](t)
+        self.assertEqual(fw["display_mode"], "christmas")
+        t += fw["XMAS_SHOW_FOR"]
+        fw["update_display_mode"](t)
+        self.assertEqual(fw["display_mode"], "supply")
+        seen = []
+        for _ in range(40):
+            t += 30
+            fw["update_display_mode"](t)
+            seen.append(fw["display_mode"])
+            if fw["display_mode"] == fw["XMAS_CUTSCENE_MODE"]:
+                break
+        self.assertEqual(seen[-1], fw["XMAS_CUTSCENE_MODE"])
+        self.assertEqual(fw["xmas_cutscene_kind"], "fireplace")
+        fw["update_display_mode"](t + fw["XMAS_CUTSCENE_DURATION"])
+        self.assertEqual(fw["display_mode"], "dashboard")
+        self.assertIsNone(fw["xmas_cutscene_kind"])
+
+    def test_cutscene_between_every_screen_each_one_different(self):
+        fw = self.firmware
+        fw["last_displayed_block_height"] = 940000
+        fw["mempool_fees"] = (4, 8, 15)
+        fw["difficulty_data"] = (65.0, 2.1, 700, 4.8)
+        fw["hashrate_data"] = (980.5, 145.1, (950.0, 980.5))
+        fw["lightning_data"] = (3754, 16230, 32518)
+        sequence = []
+        kinds = []
+        t = 0.0
+        while t < 1200:
+            fw["update_display_mode"](t)
+            if not sequence or sequence[-1] != fw["display_mode"]:
+                sequence.append(fw["display_mode"])
+                if fw["display_mode"] == fw["XMAS_CUTSCENE_MODE"]:
+                    kinds.append(fw["xmas_cutscene_kind"])
+            t += 0.5
+        cut = fw["XMAS_CUTSCENE_MODE"]
+        # Every change of screen goes through exactly one cut scene
+        for before, after in zip(sequence, sequence[1:]):
+            self.assertTrue(before == cut or after == cut, (before, after))
+        self.assertIn("christmas", sequence)
+        self.assertIn("mempool", sequence)
+        # Scenes play in turn: 16 in a row are all different
+        self.assertGreaterEqual(len(kinds), 16)
+        self.assertEqual(len(set(kinds[:16])), 16)
+        self.assertEqual(kinds[:16], list(fw["XMAS_CUTSCENES"]))
+
+    def test_no_cutscenes_out_of_season_or_when_disabled(self):
+        for disable in ("season", "flag"):
+            fw = firmware_namespace()
+            fw["conf_display_chart_enabled"] = False
+            fw["FEAR_GREED_ENABLED"] = False
+            fw["last_displayed_block_height"] = 940000
+            if disable == "flag":
+                fw["get_local_time_struct"].return_value = SimpleNamespace(
+                    tm_year=2026, tm_mon=12, tm_mday=8, tm_hour=12, tm_min=0
+                )
+                fw["XMAS_CUTSCENES_ENABLED"] = False
+            for t in range(0, 600, 5):
+                fw["update_display_mode"](t)
+                self.assertNotEqual(fw["display_mode"], fw["XMAS_CUTSCENE_MODE"], disable)
+
+    def test_zap_alert_preempts_a_cutscene(self):
+        fw = self.firmware
+        fw["update_display_mode"](0)
+        fw["update_display_mode"](200)
+        self.assertEqual(fw["display_mode"], fw["XMAS_CUTSCENE_MODE"])
+        fw["ZAP_ENABLED"] = True
+        fw["ZAP_ALERT_ENABLED"] = True
+        fw["zap_pending_alerts"].append((2100, "ALICE", "GM"))
+        fw["update_display_mode"](201)
+        self.assertEqual(fw["display_mode"], "zap alert")
+
+    def test_every_cutscene_draws_inside_the_panel_for_its_whole_length(self):
+        fw = self.firmware
+        fw["display_mode"] = fw["XMAS_CUTSCENE_MODE"]
+        bitmap = fw["network_stats_bitmap"]
+        for kind in fw["XMAS_CUTSCENES"]:
+            random.seed(1)
+            fw["start_xmas_cutscene"]()
+            fw["xmas_cutscene_kind"] = kind
+            fw["display_mode_started"] = 0.0
+            lit_counts = []
+            for frame in range(int(fw["XMAS_CUTSCENE_DURATION"] / 0.08) + 1):
+                self.assertTrue(fw["_step_xmas_cutscene"](frame * 0.08))
+                lit_counts.append(len([v for v in bitmap.pixels.values() if v]))
+            self.assertGreater(max(lit_counts), 40, kind)
+
+    def test_santa_laughs_and_presents_land_on_their_rows(self):
+        fw = self.firmware
+        fw["display_mode"] = fw["XMAS_CUTSCENE_MODE"]
+        bitmap = fw["network_stats_bitmap"]
+        fw["start_xmas_cutscene"]()
+        fw["xmas_cutscene_kind"] = "santa"
+        fw["display_mode_started"] = 0.0
+        fw["_step_xmas_cutscene"](0.3)
+        self.assertFalse(any(x >= 30 and v in (fw["STATS_RED"], fw["STATS_GREEN"]) for (x, _), v in bitmap.pixels.items()))
+        fw["_step_xmas_cutscene"](2.3)
+        right_side = {v for (x, _), v in bitmap.pixels.items() if x >= 30}
+        self.assertTrue({fw["STATS_RED"], fw["STATS_GREEN"]} <= right_side)
+
+        fw["xmas_cutscene_kind"] = "presents"
+        fw["xmas_cutscene_seeds"] = []
+        fw["_step_xmas_cutscene"](3.4)
+        for art, scale, left_x, bottom_y, _ in fw["XMAS_PRESENT_DROPS"]:
+            column = left_x + scale * (len(art[-1]) // 2)
+            self.assertNotEqual(bitmap[column, bottom_y], 0, (left_x, bottom_y))
 
 
 if __name__ == "__main__":

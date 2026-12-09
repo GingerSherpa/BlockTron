@@ -13,6 +13,10 @@ import errno
 import math
 import random
 import displayio
+try:
+    import bitmaptools
+except ImportError:
+    bitmaptools = None
 from array import array
 from adafruit_bitmap_font import bitmap_font
 from adafruit_matrixportal.matrixportal import MatrixPortal
@@ -308,6 +312,10 @@ STATS_COLORS = (
     0x666666,  # 7: dim gray
     0x2563FF,  # 8: US flag blue
     0xA855F7,  # 9: Nostr purple
+    0x0A6E28,  # 10: pine green (Christmas tree shading)
+    0x8A4A14,  # 11: bark brown (Christmas tree trunk, reindeer)
+    0xFFB48C,  # 12: skin (Santa)
+    0x7A0A0A,  # 13: dark red (Santa hat shading)
 )
 STATS_WHITE = 1
 STATS_ORANGE = 2
@@ -318,6 +326,329 @@ STATS_CYAN = 6
 STATS_DIM = 7
 STATS_BLUE = 8
 STATS_PURPLE = 9
+STATS_PINE = 10
+STATS_BROWN = 11
+STATS_SKIN = 12
+STATS_DARK_RED = 13
+
+# ------------------------- Christmas Season Theme -----------------------------
+XMAS_ENABLED = True
+XMAS_SEASON_START = (12, 1)        # (month, day) first day of the season, inclusive
+XMAS_SEASON_END = (12, 26)         # (month, day) last day of the season, inclusive
+XMAS_SHOW_FOR = 20                 # Seconds the Christmas screen stays on screen
+XMAS_FRAME_INTERVAL = 0.08         # Seconds between animation frames
+XMAS_SNOWFLAKES = 18               # Falling flakes on the Christmas screen
+XMAS_SNOW_PILE_MAX = 4             # Max rows of settled snow on the Christmas screen
+XMAS_SLEIGH_ENABLED = True         # Santa's sleigh flies across the top once per showing
+XMAS_SLEIGH_DELAY = 2.5            # Seconds into the showing before the sleigh appears
+XMAS_SLEIGH_SPEED = 12.0           # Sleigh speed in pixels per second
+XMAS_DASHBOARD_SNOW = True         # Light snowfall over the main price dashboard in season
+XMAS_DASHBOARD_SNOWFLAKES = 7      # Falling flakes over the dashboard
+XMAS_DASHBOARD_SNOW_COLOR = 0xCFE3FF
+XMAS_GREETING_FOOTER = "STACK SATS"  # Third line under MERRY CHRISTMAS on Dec 25+
+XMAS_PREVIEW_DATE = None           # Optional (month, day) to force the theme on, e.g. (12, 24)
+XMAS_SEASON_CHECK_INTERVAL = 60    # Seconds between calendar checks
+XMAS_WOBBLE = (0, 0, 1, 1, 0, 0, -1, -1)  # Horizontal sway pattern for falling flakes
+XMAS_LIGHT_COLORS = (STATS_RED, STATS_AMBER, STATS_CYAN, STATS_PURPLE, STATS_BLUE, STATS_WHITE)
+XMAS_ART_COLORS = {
+    "W": STATS_WHITE,
+    "G": STATS_GREEN,
+    "P": STATS_PINE,
+    "R": STATS_RED,
+    "Y": STATS_AMBER,
+    "O": STATS_ORANGE,
+    "N": STATS_BROWN,
+    "D": STATS_DIM,
+    "B": STATS_BLUE,
+    "U": STATS_PURPLE,
+    "C": STATS_CYAN,
+    "S": STATS_SKIN,
+    "K": STATS_DARK_RED,
+}
+XMAS_TREE_X = 1
+XMAS_TREE_Y = 11
+XMAS_TREE_ART = (
+    "........G........",
+    ".......GGG.......",
+    "......GGGGG......",
+    ".....GGGGGGG.....",
+    "....PGGGGGGGP....",
+    "......GGGGG......",
+    ".....GGGGGGG.....",
+    "....GGGGGGGGG....",
+    "...GGGGGGGGGGG...",
+    "..PGGGGGGGGGGGP..",
+    ".....GGGGGGG.....",
+    "....GGGGGGGGG....",
+    "...GGGGGGGGGGG...",
+    "..GGGGGGGGGGGGG..",
+    ".GGGGGGGGGGGGGGG.",
+    "PPGGGGGGGGGGGGGPP",
+    ".......NNN.......",
+    ".......NNN.......",
+)
+XMAS_STAR_ART = (
+    "..Y..",
+    "YYYYY",
+    ".YYY.",
+    ".Y.Y.",
+)
+XMAS_STAR_CENTER = (8, -3)         # Star center pixel relative to the tree origin
+# Twinkling tree lights, (x, y) relative to the tree origin
+XMAS_LIGHTS = (
+    (7, 2), (9, 4), (6, 4),
+    (8, 6), (5, 8), (11, 7), (9, 9),
+    (6, 11), (10, 12), (4, 13), (13, 13), (8, 14), (3, 15), (12, 15),
+)
+XMAS_SLEIGH_Y = 0
+# Two gallop frames, sleigh on the left and reindeer leading to the right
+XMAS_SLEIGH_FRAMES = (
+    (
+        "...W..................N.N...N.N.",
+        "..RRR..................N.....N..",
+        "..RWR...........D....NNNN..NNNNR",
+        "RRRRRRR...DDDDDD.DDDNNNN.DNNNN..",
+        ".RRRRR..............N..N...N..N.",
+        "YYYYYYY.........................",
+    ),
+    (
+        "...W..................N.N...N.N.",
+        "..RRR..................N.....N..",
+        "..RWR...........D....NNNN..NNNNR",
+        "RRRRRRR...DDDDDD.DDDNNNN.DNNNN..",
+        ".RRRRR...............NN.....NN..",
+        "YYYYYYY.........................",
+    ),
+)
+XMAS_SLEIGH_WIDTH = 32
+# Wrapped presents: (art, x, y) drawn in front of the tree base
+XMAS_PRESENT_RED = (
+    ".Y.Y.",
+    "RRYRR",
+    "YYYYY",
+    "RRYRR",
+)
+XMAS_PRESENT_BLUE = (
+    ".WW.",
+    "BWBB",
+    "WWWW",
+    "BWBB",
+)
+XMAS_PRESENT_PURPLE = (
+    "UGU",
+    "GGG",
+    "UGU",
+)
+XMAS_PRESENTS = (
+    (XMAS_PRESENT_RED, 1, 26),
+    (XMAS_PRESENT_BLUE, 12, 26),
+    (XMAS_PRESENT_PURPLE, 16, 27),
+)
+
+# ------------------------- Christmas Cut Scenes -------------------------------
+# Short full-screen animations when the dashboard hands off to the screen
+# rotation and when the rotation returns to the dashboard (season only).
+XMAS_CUTSCENES_ENABLED = True
+XMAS_CUTSCENE_DURATION = 3.5       # Seconds per cut scene
+XMAS_CUTSCENE_MODE = "xmas cutscene"
+XMAS_CUTSCENE_EVERY_SCREEN = True  # True: between every screen; False: only around the dashboard
+# Played in turn, so consecutive cut scenes always differ
+XMAS_CUTSCENES = (
+    "sleigh", "fireplace", "skiing", "cocoa", "presents", "snowman", "aurora", "skating",
+    "santa", "gingerbread", "bells", "lights", "snowballs", "cookies", "bitcoin", "blizzard",
+)
+XMAS_STOCKING_ART = (
+    "WWWW..",
+    "WWWW..",
+    ".RRR..",
+    ".RRR..",
+    ".RRR..",
+    ".RRRRR",
+    ".RRRRR",
+    "..RRR.",
+)
+XMAS_SMALL_TREE_ART = (
+    "..G..",
+    ".GGG.",
+    "..G..",
+    ".GGG.",
+    "GGGGG",
+    "..N..",
+)
+XMAS_SKIER_ART = (
+    "...R...",
+    "..RRR..",
+    "..SSS.D",
+    ".UUUUD.",
+    "UUUUUD.",
+    "..UU...",
+    "..BBB..",
+    "YYYYYYY",
+)
+XMAS_SKATER_ART = (
+    ".RR..",
+    ".SS..",
+    "RUUUU",
+    ".UU..",
+    ".UU..",
+    ".B.B.",
+    ".B..B",
+    "WW.WW",
+)
+XMAS_GINGERBREAD_FRAMES = (
+    (
+        "....OOO....",
+        "...OOOOO...",
+        "...O.O.O...",
+        "...OOOOO...",
+        "...OWWWO...",
+        "....OOO....",
+        "OOOOOOOOOOO",
+        "W.OOOROOO.W",
+        "...OOOOO...",
+        "...OOGOO...",
+        "...OOOOO...",
+        "...OO.OO...",
+        "..OO...OO..",
+        "..OW...WO..",
+    ),
+    (
+        "....OOO....",
+        "...OOOOO...",
+        "...O.O.O...",
+        "...OOOOO...",
+        "...OWWWO...",
+        "W...OOO...W",
+        "OO.OOOOO.OO",
+        ".OOOOROOOO.",
+        "...OOOOO...",
+        "...OOGOO...",
+        "...OOOOO...",
+        "....O.O....",
+        "....O.O....",
+        "...OW.WO...",
+    ),
+)
+XMAS_BELL_ART = (
+    "....YYY....",
+    "...YYWYY...",
+    "..YYWYYYY..",
+    "..YWYYYYY..",
+    "..YYYYYYY..",
+    ".YYYYYYYYY.",
+    ".YYYYYYYYY.",
+    "YYYYYYYYYYY",
+    "OOOOOOOOOOO",
+)
+XMAS_BOW_ART = (
+    "RR...RR",
+    "RRRRRRR",
+    "RR.R.RR",
+    "..R.R..",
+    ".R...R.",
+)
+XMAS_CABIN_ART = (
+    "..........DD........",
+    "......WWWWDDWW......",
+    ".....WWWWWDDWWW.....",
+    "....WWWWWWWWWWWW....",
+    "...WWWWWWWWWWWWWW...",
+    "..WWWWWWWWWWWWWWWW..",
+    ".WWWWWWWWWWWWWWWWWW.",
+    "..NNNNNNNNNNNNNNNN..",
+    "..NNYYYNNNNNNYYYNN..",
+    "..NNYYYNNDDNNYYYNN..",
+    "..NNYYYNNDDNNYYYNN..",
+    "..NNNNNNNDDNNNNNNN..",
+    "..NNNNNNNDDNNNNNNN..",
+)
+XMAS_PINE_ART = (
+    "...P...",
+    "..PPP..",
+    ".PPPPP.",
+    "..PPP..",
+    ".PPPPP.",
+    "PPPPPPP",
+    "..PPP..",
+    ".PPPPP.",
+    "PPPPPPP",
+    "...N...",
+)
+XMAS_KID_ART = (
+    ".RRR.",
+    "RRRRR",
+    ".SSS.",
+    ".S.S.",
+    ".SSS.",
+)
+XMAS_TOP_HAT_ART = (
+    "..DDD..",
+    "..DDD..",
+    "..RRR..",
+    "DDDDDDD",
+)
+XMAS_BITCOIN_ART = (
+    ".W.W..",
+    "WWWWW.",
+    ".W..WW",
+    ".WWWW.",
+    ".W..WW",
+    ".W..WW",
+    "WWWWW.",
+    ".W.W..",
+)
+XMAS_SNOWFLAKE_ART = (
+    "W.W.W",
+    ".WWW.",
+    "WWWWW",
+    ".WWW.",
+    "W.W.W",
+)
+XMAS_LIGHT_BULB_COLORS = (STATS_RED, STATS_AMBER, STATS_GREEN, STATS_BLUE, STATS_PURPLE)
+XMAS_SANTA_ART = (
+    "..........KRRRR.......",
+    "........KRRRRRRRR.....",
+    ".......KRRRRRRRRRRR...",
+    "......KRRRRRRRRRRRRRWW",
+    "......KRRRRRRRRRRRRRWW",
+    ".....WWWWWWWWWWWWW....",
+    ".....WWWWWWWWWWWWW....",
+    "......SSSSSSSSSSS.....",
+    "......SSS.SSS.SSS.....",
+    "......SSSSSSSSSSS.....",
+    ".....RSSSSSOSSSSSR....",
+    "....WWWWWWSOSWWWWWW...",
+    "....WWWWWWWWWWWWWWW...",
+    "....WWWWWWWWWWWWWWW...",
+    "....WWWWWWWWWWWWWWW...",
+    ".....WWWWWWWWWWWWW....",
+    "......WWWWWWWWWWW.....",
+    ".......WWWWWWWWW......",
+    ".........WWWWW........",
+)
+XMAS_SANTA_EYES = ((9, 8), (13, 8))  # Eye pixels (art coordinates), left then right
+XMAS_SANTA_MOUTH = ((10, 13), (11, 13), (12, 13), (10, 14), (11, 14), (12, 14))
+XMAS_SKY_STARS = ((4, 3), (13, 1), (22, 5), (31, 2), (40, 6), (47, 1), (58, 9), (36, 9), (9, 8))
+XMAS_MOON_ART = (
+    ".YYY.",
+    "YYY..",
+    "YY...",
+    "YYY..",
+    ".YYY.",
+)
+# Falling presents: (art, scale, x, landing bottom row, drop start seconds)
+XMAS_PRESENT_DROPS = (
+    (XMAS_PRESENT_BLUE, 2, 9, 31, 0.0),
+    (XMAS_PRESENT_RED, 2, 18, 31, 0.25),
+    (XMAS_PRESENT_PURPLE, 2, 29, 31, 0.5),
+    (XMAS_PRESENT_BLUE, 2, 36, 31, 0.75),
+    (XMAS_PRESENT_RED, 2, 45, 31, 1.0),
+    (XMAS_PRESENT_PURPLE, 2, 13, 23, 1.3),
+    (XMAS_PRESENT_RED, 2, 22, 23, 1.55),
+    (XMAS_PRESENT_BLUE, 2, 39, 23, 1.8),
+    (XMAS_PRESENT_PURPLE, 2, 27, 15, 2.05),
+)
+XMAS_PRESENTS_TEXT = "HAPPY HODLIDAYS"
 
 # ------------------------- Bitcoin History ("On This Day") --------------------
 # On matching historic Bitcoin dates, announces the milestone once per cycle for
@@ -725,6 +1056,23 @@ network_stats_render_key = None
 network_stats_bitmap = None
 network_stats_palette = None
 network_stats_grid = None
+xmas_in_season = False
+xmas_last_season_check = None
+xmas_scene = None              # bytearray copy of the static Christmas scene (64x32 color indices)
+xmas_pile = None               # bytearray of settled-snow height per column
+xmas_flakes = None             # list of [x, y, speed, sway_phase, color]
+xmas_dynamic_pixels = []       # (x, y) pixels drawn last frame, restored from xmas_scene
+xmas_last_frame = None
+xmas_snow_bitmap = None        # transparent dashboard snow overlay
+xmas_snow_palette = None
+xmas_snow_grid = None
+xmas_dash_flakes = None        # list of [x, y, speed, sway_phase, drawn_x, drawn_y]
+xmas_dash_last_frame = None
+xmas_cutscene_index = 0        # Next entry of XMAS_CUTSCENES to play
+xmas_cutscene_kind = None      # Cut scene playing now
+xmas_cutscene_next = None      # Screen to show after the cut scene
+xmas_cutscene_seeds = None     # list of [x, y, speed, sway_phase] for cut-scene snow
+xmas_cutscene_last_frame = None
 display_mode = "dashboard"
 display_mode_started = time.monotonic()
 last_ticker_finished = None
@@ -784,6 +1132,22 @@ matrixportal = MatrixPortal(
     color_order="RGB",
     debug=False,
 )
+
+# Turn the picture upside down for a panel mounted the other way up (USB cable
+# exiting the other side). Set DISPLAY_ROTATION = 180 in settings.toml.
+# Only 0 and 180 keep the 64x32 layout; any other value is ignored.
+DISPLAY_ROTATION = 0
+try:
+    _rotation_setting = os.getenv("DISPLAY_ROTATION")
+    if _rotation_setting is not None and str(_rotation_setting).strip() != "":
+        DISPLAY_ROTATION = 180 if int(_rotation_setting) == 180 else 0
+except (TypeError, ValueError):
+    DISPLAY_ROTATION = 0
+if DISPLAY_ROTATION:
+    try:
+        matrixportal.display.rotation = DISPLAY_ROTATION
+    except Exception as e:
+        print("Display rotation failed:", e)
 
 # -------------- NTP Sync With Timed Print and Local Time Functions --------------------
 def sync_time(retries=3, delay=1):
@@ -1328,10 +1692,30 @@ def setup_network_stats_display():
     gc.collect()
 
 
+def _update_xmas_snow_palette(level):
+    if xmas_snow_palette is None:
+        return
+    xmas_snow_palette[1] = dim_color(XMAS_DASHBOARD_SNOW_COLOR, level)
+
+
+def setup_xmas_snow_overlay():
+    """Add a transparent 64x32 layer on top of everything for dashboard snowfall."""
+    global xmas_snow_bitmap, xmas_snow_palette, xmas_snow_grid
+    xmas_snow_bitmap = displayio.Bitmap(64, 32, 2)
+    xmas_snow_palette = displayio.Palette(2)
+    xmas_snow_palette[0] = 0x000000
+    xmas_snow_palette.make_transparent(0)
+    _update_xmas_snow_palette(active_dim_level)
+    xmas_snow_grid = displayio.TileGrid(xmas_snow_bitmap, pixel_shader=xmas_snow_palette)
+    xmas_snow_grid.hidden = True
+    matrixportal.display.root_group.append(xmas_snow_grid)
+    gc.collect()
+
+
 chart_loading_font = bitmap_font.load_font(FEAR_GREED_FONT)
 chart_loading_font.load_glyphs("0123456789 +-.,/%~$ABCDEFGHIJKLMNOPQRSTUVWXYZ\"'!?:()#&;@_")
 chart_header_font = bitmap_font.load_font("/fonts/5x8-lean.bdf")
-chart_header_font.load_glyphs("0123456789+-.%$KBMT,")
+chart_header_font.load_glyphs("0123456789+-.%$,!ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 big_number_font = bitmap_font.load_font("/fonts/Arial-Bold-12.bdf")
 big_number_font.load_glyphs("0123456789.MK")
 price_chart_bitmap = displayio.Bitmap(64, 32, 9)
@@ -1363,8 +1747,12 @@ if (
     or SATS_USD_ENABLED
     or OBITUARY_ENABLED
     or ZAP_ENABLED
+    or XMAS_ENABLED
 ):
     setup_network_stats_display()
+
+if XMAS_ENABLED and XMAS_DASHBOARD_SNOW:
+    setup_xmas_snow_overlay()
 
 # -----------------------------------------------------------------------------
 #                              HELPER FUNCTIONS
@@ -2329,6 +2717,7 @@ def apply_dim_level(level):
             pass
     _update_price_chart_palette(active_dim_level)
     _update_network_stats_palette(active_dim_level)
+    _update_xmas_snow_palette(active_dim_level)
     if fear_greed_palette is not None:
         fear_greed_palette[GAUGE_WHITE_INDEX] = dim_color(0xFFFFFF, active_dim_level)
         if fear_greed_value is not None:
@@ -5480,6 +5869,902 @@ def render_zap_alert_screen(alert_data):
         )
 
 
+def _xmas_day_of_year(month, day):
+    """Day of year for a (month, day) in a non-leap year (exact enough for Nov/Dec)."""
+    starts = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
+    return starts[month - 1] + day
+
+
+def _xmas_today():
+    """Return (month, day) for the theme, or None while the clock is unsynced."""
+    if XMAS_PREVIEW_DATE is not None:
+        return (int(XMAS_PREVIEW_DATE[0]), int(XMAS_PREVIEW_DATE[1]))
+    try:
+        local_time = get_local_time_struct()
+    except Exception:
+        return None
+    if local_time is None:
+        return None
+    year = getattr(local_time, "tm_year", None)
+    if year is not None and year < 2020:
+        return None
+    return (local_time.tm_mon, local_time.tm_mday)
+
+
+def _xmas_date_in_season(today):
+    if today is None:
+        return False
+    start = tuple(XMAS_SEASON_START)
+    end = tuple(XMAS_SEASON_END)
+    if start <= end:
+        return start <= today <= end
+    return today >= start or today <= end
+
+
+def update_xmas_season(current_time, force=False):
+    """Refresh xmas_in_season about once a minute; return the cached result."""
+    global xmas_in_season, xmas_last_season_check
+    if not XMAS_ENABLED:
+        xmas_in_season = False
+        return False
+    if (
+        not force
+        and xmas_last_season_check is not None
+        and current_time - xmas_last_season_check < XMAS_SEASON_CHECK_INTERVAL
+    ):
+        return xmas_in_season
+    xmas_last_season_check = current_time
+    xmas_in_season = _xmas_date_in_season(_xmas_today())
+    return xmas_in_season
+
+
+def _xmas_days_left(today):
+    """Days until Dec 25, or 0 on/after Christmas (Jan/Feb count as after)."""
+    if today is None or today[0] < 3:
+        return 0
+    return max(_xmas_day_of_year(12, 25) - _xmas_day_of_year(today[0], today[1]), 0)
+
+
+def _draw_xmas_art(bitmap, rows, origin_x, origin_y, record=None, flip=False):
+    for row_idx, row_pixels in enumerate(rows):
+        py = origin_y + row_idx
+        if py < 0 or py >= 32:
+            continue
+        last_col = len(row_pixels) - 1
+        for col_idx, pixel_ch in enumerate(row_pixels):
+            color_idx = XMAS_ART_COLORS.get(pixel_ch, 0)
+            if color_idx:
+                px = origin_x + (last_col - col_idx if flip else col_idx)
+                if 0 <= px < 64:
+                    bitmap[px, py] = color_idx
+                    if record is not None:
+                        record.append((px, py))
+
+
+def _draw_xmas_centered(bitmap, font, text, center_x, top, color_index, tight=True):
+    text_w, _ = _measure_bitmap_text(font, text, tight=tight)
+    _draw_bitmap_text(bitmap, font, text, center_x - text_w // 2, top, color_index, tight=tight)
+
+
+def _xmas_reset_flake(flake, anywhere):
+    flake[0] = random.randint(0, 63)
+    flake[1] = random.randint(0, 27) if anywhere else -random.randint(1, 6)
+    flake[2] = random.randint(30, 75) / 10.0
+    flake[3] = random.randint(0, 7)
+    flake[4] = STATS_WHITE if flake[2] >= 5.0 else STATS_DIM
+
+
+def render_xmas_screen(today):
+    """Draw the static Christmas scene and reset the snow/sleigh animation state."""
+    global xmas_scene, xmas_pile, xmas_flakes, xmas_dynamic_pixels, xmas_last_frame
+    if network_stats_bitmap is None or today is None:
+        return
+    bitmap = network_stats_bitmap
+    bitmap.fill(0)
+    _draw_xmas_art(bitmap, XMAS_TREE_ART, XMAS_TREE_X, XMAS_TREE_Y)
+    _draw_xmas_art(
+        bitmap,
+        XMAS_STAR_ART,
+        XMAS_TREE_X + XMAS_STAR_CENTER[0] - 2,
+        XMAS_TREE_Y + XMAS_STAR_CENTER[1] - 1,
+    )
+    for present_art, present_x, present_y in XMAS_PRESENTS:
+        _draw_xmas_art(bitmap, present_art, present_x, present_y)
+
+    center_x = 41
+    days_left = _xmas_days_left(today)
+    if days_left >= 2:
+        _draw_xmas_centered(bitmap, chart_loading_font, "CHRISTMAS", center_x, 8, STATS_RED)
+        number = str(days_left)
+        number_w, _ = _measure_bitmap_text(chart_header_font, number, tight=True)
+        label_w, _ = _measure_bitmap_text(chart_loading_font, "DAYS", tight=True)
+        start_x = center_x - (number_w + 3 + label_w) // 2
+        _draw_bitmap_text(bitmap, chart_header_font, number, start_x, 15, STATS_WHITE, tight=True)
+        _draw_bitmap_text(
+            bitmap, chart_loading_font, "DAYS", start_x + number_w + 3, 16, STATS_GREEN, tight=True
+        )
+        _draw_xmas_centered(
+            bitmap, chart_loading_font, "{} BLOCKS".format(days_left * 144), center_x, 23, STATS_ORANGE
+        )
+    elif days_left == 1:
+        _draw_xmas_centered(bitmap, chart_loading_font, "CHRISTMAS", center_x, 8, STATS_RED)
+        _draw_xmas_centered(bitmap, chart_loading_font, "EVE", center_x, 15, STATS_AMBER)
+        _draw_xmas_centered(bitmap, chart_loading_font, "144 BLOCKS", center_x, 23, STATS_ORANGE)
+    else:
+        _draw_xmas_centered(bitmap, chart_loading_font, "MERRY", center_x, 8, STATS_RED)
+        _draw_xmas_centered(bitmap, chart_loading_font, "CHRISTMAS", center_x, 15, STATS_GREEN)
+        footer = str(XMAS_GREETING_FOOTER or "").upper()
+        if footer:
+            _draw_xmas_centered(bitmap, chart_loading_font, footer, center_x, 23, STATS_AMBER)
+
+    # Settled snow along the bottom: 1-2 rows with a few drifts
+    xmas_pile = bytearray(64)
+    for column in range(64):
+        height = 2 if (column * 7) % 11 < 4 else 1
+        for row in range(32 - height, 32):
+            bitmap[column, row] = STATS_WHITE
+        xmas_pile[column] = height
+
+    scene = bytearray(64 * 32)
+    for row in range(32):
+        base = row * 64
+        for column in range(64):
+            scene[base + column] = bitmap[column, row]
+    xmas_scene = scene
+
+    count = max(int(XMAS_SNOWFLAKES), 0)
+    xmas_flakes = []
+    for _ in range(count):
+        flake = [0, 0.0, 0.0, 0, STATS_WHITE]
+        _xmas_reset_flake(flake, True)
+        xmas_flakes.append(flake)
+    xmas_dynamic_pixels = []
+    xmas_last_frame = None
+
+
+def _xmas_settle(column):
+    """Grow the snow pile under a landed flake unless it would cover the scene."""
+    height = xmas_pile[column]
+    if height >= XMAS_SNOW_PILE_MAX or random.randint(0, 99) >= 30:
+        return
+    row = 31 - height
+    if xmas_scene[row * 64 + column] != 0:
+        return
+    xmas_pile[column] = height + 1
+    xmas_scene[row * 64 + column] = STATS_WHITE
+    network_stats_bitmap[column, row] = STATS_WHITE
+
+
+def _step_xmas_screen(current_time):
+    global xmas_last_frame, xmas_dynamic_pixels
+    if network_stats_bitmap is None or xmas_scene is None or xmas_flakes is None:
+        return False
+    if xmas_last_frame is not None and current_time - xmas_last_frame < XMAS_FRAME_INTERVAL * 0.75:
+        return False
+    dt = 0.0 if xmas_last_frame is None else min(current_time - xmas_last_frame, 0.25)
+    xmas_last_frame = current_time
+    bitmap = network_stats_bitmap
+    scene = xmas_scene
+    for px, py in xmas_dynamic_pixels:
+        bitmap[px, py] = scene[py * 64 + px]
+    drawn = []
+    elapsed = current_time - display_mode_started
+    sway_tick = int(elapsed * 4)
+
+    for flake in xmas_flakes:
+        flake[1] += flake[2] * dt
+        column = (flake[0] + XMAS_WOBBLE[(sway_tick + flake[3]) % 8]) % 64
+        row = int(flake[1])
+        if row >= 32 - xmas_pile[column]:
+            _xmas_settle(column)
+            _xmas_reset_flake(flake, False)
+            continue
+        if row >= 0 and scene[row * 64 + column] == 0:
+            bitmap[column, row] = flake[4]
+            drawn.append((column, row))
+
+    light_tick = int(elapsed / 0.45)
+    light_count = len(XMAS_LIGHT_COLORS)
+    for idx, (lx, ly) in enumerate(XMAS_LIGHTS):
+        bitmap[XMAS_TREE_X + lx, XMAS_TREE_Y + ly] = XMAS_LIGHT_COLORS[(light_tick + idx * 2) % light_count]
+    star_x = XMAS_TREE_X + XMAS_STAR_CENTER[0]
+    star_y = XMAS_TREE_Y + XMAS_STAR_CENTER[1]
+    star_color = STATS_WHITE if int(elapsed / 0.3) % 3 == 0 else STATS_AMBER
+    bitmap[star_x, star_y] = star_color
+
+    if XMAS_SLEIGH_ENABLED and elapsed >= XMAS_SLEIGH_DELAY:
+        sleigh_x = -XMAS_SLEIGH_WIDTH + int((elapsed - XMAS_SLEIGH_DELAY) * XMAS_SLEIGH_SPEED)
+        if sleigh_x < 64:
+            sleigh_y = XMAS_SLEIGH_Y + (1 if int(elapsed * 3) % 4 >= 2 else 0)
+            frame = XMAS_SLEIGH_FRAMES[int(elapsed * 6) % len(XMAS_SLEIGH_FRAMES)]
+            _draw_xmas_art(bitmap, frame, sleigh_x, sleigh_y, drawn)
+    xmas_dynamic_pixels = drawn
+    return True
+
+
+def _step_xmas_dashboard_snow(current_time):
+    global xmas_dash_flakes, xmas_dash_last_frame
+    if xmas_snow_bitmap is None or not xmas_in_season or not XMAS_DASHBOARD_SNOW:
+        return False
+    if xmas_dash_last_frame is not None and current_time - xmas_dash_last_frame < XMAS_FRAME_INTERVAL * 0.75:
+        return False
+    dt = 0.0 if xmas_dash_last_frame is None else min(current_time - xmas_dash_last_frame, 0.25)
+    xmas_dash_last_frame = current_time
+    if xmas_dash_flakes is None:
+        xmas_dash_flakes = []
+        for _ in range(max(int(XMAS_DASHBOARD_SNOWFLAKES), 0)):
+            flake = [0, 0.0, 0.0, 0, STATS_WHITE, -1, -1]
+            _xmas_reset_flake(flake, True)
+            xmas_dash_flakes.append(flake)
+    sway_tick = int(current_time * 4)
+    for flake in xmas_dash_flakes:
+        if flake[5] >= 0:
+            xmas_snow_bitmap[flake[5], flake[6]] = 0
+            flake[5] = -1
+        flake[1] += flake[2] * dt
+        row = int(flake[1])
+        if row >= 32:
+            _xmas_reset_flake(flake, False)
+            continue
+        if row >= 0:
+            column = (flake[0] + XMAS_WOBBLE[(sway_tick + flake[3]) % 8]) % 64
+            xmas_snow_bitmap[column, row] = 1
+            flake[5] = column
+            flake[6] = row
+    return True
+
+
+def _draw_xmas_art_scaled(bitmap, rows, origin_x, origin_y, scale):
+    """Draw pixel art with each art pixel as a scale x scale block, clipped to 64x32."""
+    if scale <= 1:
+        _draw_xmas_art(bitmap, rows, origin_x, origin_y)
+        return
+    for row_idx, row_pixels in enumerate(rows):
+        base_y = origin_y + row_idx * scale
+        if base_y >= 32 or base_y + scale <= 0:
+            continue
+        for col_idx, pixel_ch in enumerate(row_pixels):
+            color_idx = XMAS_ART_COLORS.get(pixel_ch, 0)
+            if not color_idx:
+                continue
+            base_x = origin_x + col_idx * scale
+            for dy in range(scale):
+                py = base_y + dy
+                if py < 0 or py >= 32:
+                    continue
+                for dx in range(scale):
+                    px = base_x + dx
+                    if 0 <= px < 64:
+                        bitmap[px, py] = color_idx
+
+
+def _xmas_cutscene_wanted(from_mode, to_mode):
+    """Play a cut scene only between the dashboard and the feature rotation."""
+    if not (XMAS_ENABLED and XMAS_CUTSCENES_ENABLED and xmas_in_season and XMAS_CUTSCENES):
+        return False
+    if network_stats_bitmap is None:
+        return False
+    interrupts = ("zap alert", "all time high", XMAS_CUTSCENE_MODE)
+    if from_mode in interrupts or to_mode in interrupts:
+        return False
+    if XMAS_CUTSCENE_EVERY_SCREEN:
+        return True
+    return (from_mode == "dashboard") != (to_mode == "dashboard")
+
+
+def start_xmas_cutscene():
+    """Pick the next cut scene in turn and reset its snow."""
+    global xmas_cutscene_kind, xmas_cutscene_index, xmas_cutscene_seeds, xmas_cutscene_last_frame
+    xmas_cutscene_kind = XMAS_CUTSCENES[xmas_cutscene_index % len(XMAS_CUTSCENES)]
+    xmas_cutscene_index += 1
+    seeds = []
+    for _ in range(14):
+        seeds.append(
+            [random.randint(0, 63), random.randint(0, 35), random.randint(30, 80) / 10.0, random.randint(0, 7)]
+        )
+    xmas_cutscene_seeds = seeds
+    xmas_cutscene_last_frame = None
+    if network_stats_bitmap is not None:
+        network_stats_bitmap.fill(0)
+
+
+def _draw_xmas_cutscene_snow(bitmap, elapsed):
+    sway_tick = int(elapsed * 4)
+    for x0, y0, speed, phase in xmas_cutscene_seeds:
+        row = int(y0 + speed * elapsed) % 36 - 2
+        if 0 <= row < 32:
+            column = (x0 + XMAS_WOBBLE[(sway_tick + phase) % 8]) % 64
+            bitmap[column, row] = STATS_WHITE if speed >= 5.5 else STATS_DIM
+
+
+def _draw_xmas_cutscene_sleigh(bitmap, elapsed):
+    """Night sky, moon and a double-size sleigh galloping across the panel."""
+    twinkle = int(elapsed * 3)
+    for star_x, star_y in XMAS_SKY_STARS:
+        bitmap[star_x, star_y] = STATS_WHITE if (star_x + twinkle) % 4 == 0 else STATS_DIM
+    _draw_xmas_art(bitmap, XMAS_MOON_ART, 56, 2)
+    _draw_xmas_cutscene_snow(bitmap, elapsed)
+    for column in range(64):
+        bitmap[column, 31] = STATS_WHITE
+    width = XMAS_SLEIGH_WIDTH * 2
+    sleigh_x = -width + int(elapsed / XMAS_CUTSCENE_DURATION * (64 + width + 12))
+    sleigh_y = 12 + (1 if int(elapsed * 4) % 2 else 0)
+    sparkle = int(elapsed * 10)
+    for idx in range(7):
+        trail_x = sleigh_x - 2 - idx * 4
+        trail_y = sleigh_y + 10 + (idx * 3 + sparkle) % 3 - 1
+        if 0 <= trail_x < 64 and 0 <= trail_y < 32:
+            bitmap[trail_x, trail_y] = STATS_AMBER if (idx + sparkle) % 2 else STATS_WHITE
+    frame = XMAS_SLEIGH_FRAMES[int(elapsed * 8) % len(XMAS_SLEIGH_FRAMES)]
+    _draw_xmas_art_scaled(bitmap, frame, sleigh_x, sleigh_y, 2)
+
+
+def _draw_xmas_cutscene_presents(bitmap, elapsed):
+    """Presents drop from the sky and stack up, then a greeting blinks."""
+    _draw_xmas_cutscene_snow(bitmap, elapsed)
+    gravity = 45.0  # pixels per second squared, halved (y = gravity * t * t)
+    for art, scale, left_x, bottom_y, start in XMAS_PRESENT_DROPS:
+        t = elapsed - start
+        if t < 0:
+            continue
+        height = len(art) * scale
+        land_top = bottom_y - height + 1
+        top = -height + int(gravity * t * t)
+        if top >= land_top:
+            land_time = ((land_top + height) / gravity) ** 0.5
+            top = land_top - (1 if 0.0 < t - land_time < 0.12 else 0)
+        _draw_xmas_art_scaled(bitmap, art, left_x, top, scale)
+    if elapsed >= 2.7 and XMAS_PRESENTS_TEXT:
+        color = STATS_RED if int(elapsed * 4) % 2 else STATS_AMBER
+        _draw_xmas_centered(bitmap, chart_loading_font, XMAS_PRESENTS_TEXT, 32, 1, color)
+
+
+def _draw_xmas_cutscene_santa(bitmap, elapsed):
+    """Santa rises into view, laughs HO HO HO and winks."""
+    _draw_xmas_cutscene_snow(bitmap, elapsed)
+    santa_x = 2
+    rise = min(elapsed / 0.6, 1.0)
+    santa_y = 32 - int(rise * 25)
+    _draw_xmas_art(bitmap, XMAS_SANTA_ART, santa_x, santa_y)
+    laughs = 0
+    for idx in range(3):
+        if elapsed >= 0.8 + idx * 0.6:
+            laughs = idx + 1
+    mouth_open = laughs > 0 and elapsed - (0.8 + (laughs - 1) * 0.6) < 0.35
+    if mouth_open:
+        for mouth_x, mouth_y in XMAS_SANTA_MOUTH:
+            py = santa_y + mouth_y
+            if 0 <= py < 32:
+                bitmap[santa_x + mouth_x, py] = 0
+    if 2.5 <= elapsed < 2.9:
+        wink_x, wink_y = XMAS_SANTA_EYES[1]
+        if 0 <= santa_y + wink_y < 32:
+            bitmap[santa_x + wink_x, santa_y + wink_y] = STATS_SKIN
+    colors = (STATS_RED, STATS_WHITE, STATS_GREEN)
+    for idx in range(laughs):
+        _draw_xmas_centered(bitmap, chart_header_font, "HO", 44, 6 + idx * 8, colors[idx])
+
+
+def _xmas_noise(column, row, frame_no):
+    """Cheap deterministic 0..255 noise that stays within small-int range."""
+    h = column * 1103 + row * 2903 + frame_no * 4513 + column * row * 197
+    h = ((h ^ (h >> 5)) & 0xFFFF) * 1021
+    return (h >> 7) & 255
+
+
+def _draw_xmas_cutscene_blizzard(bitmap, elapsed):
+    """A wall of snow sweeps across the panel and clears to the next screen."""
+    band = 22
+    progress = elapsed / XMAS_CUTSCENE_DURATION
+    edge = -4 + int(progress * (64 + band + 8))
+    frame_no = int(elapsed * 12)
+    for column in range(max(edge - band, 0), min(edge + 1, 64)):
+        depth = edge - column
+        if depth < 4:
+            threshold = 110
+        elif depth < band - 6:
+            threshold = 210
+        else:
+            threshold = 60
+        for row in range(32):
+            noise = _xmas_noise(column, row, frame_no)
+            if noise < threshold:
+                bitmap[column, row] = STATS_WHITE if noise < (threshold * 2) // 3 else STATS_DIM
+    for x0, y0, speed, phase in xmas_cutscene_seeds:
+        column = int(x0 + elapsed * (30 + speed * 6)) % 80
+        row = (y0 + phase) % 32
+        if edge < column < 64:
+            bitmap[column, row] = STATS_WHITE
+
+
+def _xmas_rect(bitmap, x, y, width, height, color):
+    """Fill a rectangle clipped to the 64x32 panel."""
+    x0 = max(x, 0)
+    x1 = min(x + width, 64)
+    y0 = max(y, 0)
+    y1 = min(y + height, 32)
+    if x0 >= x1 or y0 >= y1:
+        return
+    tools = globals().get("bitmaptools")
+    if tools is not None:
+        tools.fill_region(bitmap, x0, y0, x1, y1, color)
+        return
+    for py in range(y0, y1):
+        for px in range(x0, x1):
+            bitmap[px, py] = color
+
+
+def _xmas_circle(bitmap, cx, cy, radius, color):
+    """Fill a circle clipped to the 64x32 panel."""
+    limit = radius * radius + radius
+    for dy in range(-radius, radius + 1):
+        py = cy + dy
+        if py < 0 or py >= 32:
+            continue
+        for dx in range(-radius, radius + 1):
+            if dx * dx + dy * dy <= limit:
+                px = cx + dx
+                if 0 <= px < 64:
+                    bitmap[px, py] = color
+
+
+def _xmas_set(bitmap, x, y, color):
+    if 0 <= x < 64 and 0 <= y < 32:
+        bitmap[x, y] = color
+
+
+def _xmas_sky(bitmap, elapsed, moon=True):
+    twinkle = int(elapsed * 3)
+    for star_x, star_y in XMAS_SKY_STARS:
+        bitmap[star_x, star_y] = STATS_WHITE if (star_x + twinkle) % 4 == 0 else STATS_DIM
+    if moon:
+        _draw_xmas_art(bitmap, XMAS_MOON_ART, 56, 2)
+
+
+def _draw_xmas_cutscene_fireplace(bitmap, elapsed):
+    """A crackling fire under a mantel hung with stockings and twinkling garland."""
+    frame_no = int(elapsed * 12)
+    _xmas_rect(bitmap, 12, 9, 40, 23, STATS_DIM)
+    _xmas_rect(bitmap, 19, 15, 26, 15, 0)
+    _xmas_rect(bitmap, 8, 7, 48, 2, STATS_BROWN)
+    _xmas_rect(bitmap, 8, 30, 48, 2, STATS_DIM)
+    for idx, garland_x in enumerate(range(9, 56, 3)):
+        color = XMAS_LIGHT_BULB_COLORS[(idx + int(elapsed * 4)) % len(XMAS_LIGHT_BULB_COLORS)]
+        bitmap[garland_x, 6] = color
+    for column in range(21, 43):
+        reach = 11 - abs(2 * column - 63) // 3 + _xmas_noise(column, 0, frame_no) % 5 - 2
+        for k in range(max(reach, 0)):
+            row = 26 - k
+            if row < 15:
+                break
+            band = (k * 3) // max(reach, 1)
+            if band == 0:
+                color = STATS_WHITE if abs(2 * column - 63) < 6 and k < 2 else STATS_AMBER
+            elif band == 1:
+                color = STATS_ORANGE
+            else:
+                color = STATS_RED
+            bitmap[column, row] = color
+    _xmas_rect(bitmap, 22, 28, 20, 2, STATS_BROWN)
+    _xmas_rect(bitmap, 25, 27, 14, 1, STATS_DARK_RED)
+    for x0, y0, speed, phase in xmas_cutscene_seeds:
+        if speed >= 6.0:
+            spark_y = 25 - int(elapsed * speed * 2 + y0) % 10
+            spark_x = 24 + (x0 + phase) % 16
+            if 15 <= spark_y < 27:
+                bitmap[spark_x, spark_y] = STATS_AMBER
+    _draw_xmas_art(bitmap, XMAS_STOCKING_ART, 15, 9)
+    _draw_xmas_art(bitmap, XMAS_STOCKING_ART, 29, 9)
+    _draw_xmas_art(bitmap, XMAS_STOCKING_ART, 43, 9)
+
+
+def _xmas_slope_y(column):
+    return 9 + (column * 19) // 63
+
+
+def _draw_xmas_cutscene_skiing(bitmap, elapsed):
+    """A skier carves down a moonlit slope past pine trees and takes a jump."""
+    _xmas_sky(bitmap, elapsed)
+    for column in range(64):
+        surface = _xmas_slope_y(column)
+        bitmap[column, surface] = STATS_WHITE
+        bitmap[column, surface + 1] = STATS_WHITE
+        for row in range(surface + 2, 32):
+            if (column + row * 3) % 7 == 0:
+                bitmap[column, row] = STATS_DIM
+    for tree_x in (4, 15, 27, 47, 57):
+        _draw_xmas_art(bitmap, XMAS_SMALL_TREE_ART, tree_x, _xmas_slope_y(tree_x + 2) - 6)
+    skier_x = -7 + int(elapsed / XMAS_CUTSCENE_DURATION * 78)
+    for column in range(0, min(max(skier_x, 0), 64)):
+        bitmap[column, _xmas_slope_y(column)] = STATS_DIM
+    ground = _xmas_slope_y(min(max(skier_x + 3, 0), 63))
+    lift = 0
+    if 33 <= skier_x < 47:
+        u = (skier_x - 33) / 14.0
+        lift = int(16 * u * (1 - u))
+    if lift == 0:
+        frame_no = int(elapsed * 12)
+        for idx in range(5):
+            spray_x = skier_x - 1 - idx * 2 + _xmas_noise(idx, 1, frame_no) % 2
+            spray_y = ground - 1 - _xmas_noise(idx, 2, frame_no) % 3
+            _xmas_set(bitmap, spray_x, spray_y, STATS_WHITE if idx % 2 else STATS_DIM)
+    _draw_xmas_art(bitmap, XMAS_SKIER_ART, skier_x, ground - 8 - lift)
+
+
+def _draw_xmas_cutscene_cocoa(bitmap, elapsed):
+    """A steaming mug of cocoa with bobbing marshmallows and a candy cane."""
+    _xmas_rect(bitmap, 6, 13, 18, 16, STATS_RED)
+    _xmas_rect(bitmap, 6, 13, 18, 1, STATS_WHITE)
+    _xmas_rect(bitmap, 7, 14, 16, 2, STATS_BROWN)
+    _xmas_rect(bitmap, 6, 20, 18, 1, STATS_WHITE)
+    _draw_xmas_art(bitmap, XMAS_SNOWFLAKE_ART, 13, 22)
+    _xmas_rect(bitmap, 24, 16, 4, 9, STATS_RED)
+    _xmas_rect(bitmap, 25, 18, 2, 5, 0)
+    _xmas_rect(bitmap, 4, 29, 23, 1, STATS_WHITE)
+    _xmas_rect(bitmap, 6, 30, 19, 1, STATS_DIM)
+    bob = int(elapsed * 3)
+    for idx, mallow_x in enumerate((8, 12, 16)):
+        mallow_y = 12 + (1 if (bob + idx) % 2 else 0)
+        _xmas_rect(bitmap, mallow_x, mallow_y, 3, 2, STATS_WHITE)
+    stripe = int(elapsed * 6)
+    for row in range(6, 14):
+        bitmap[20, row] = STATS_RED if (row + stripe) % 4 < 2 else STATS_WHITE
+    for hook_x, hook_y in ((20, 5), (19, 4), (18, 4), (17, 5), (17, 6)):
+        bitmap[hook_x, hook_y] = STATS_RED if (hook_x + hook_y + stripe) % 4 < 2 else STATS_WHITE
+    rise = int(elapsed * 6)
+    for stream, base_x in enumerate((9, 14)):
+        for row in range(1, 11):
+            if (row + rise + stream) % 5 == 0:
+                continue
+            sway = XMAS_WOBBLE[(row + rise + stream * 3) % 8]
+            bitmap[base_x + sway, row] = STATS_DIM if row < 6 else STATS_WHITE
+    _draw_xmas_centered(bitmap, chart_header_font, "HOT", 46, 8, STATS_RED)
+    _draw_xmas_centered(bitmap, chart_header_font, "COCOA", 46, 18, STATS_AMBER)
+
+
+def _draw_xmas_cutscene_snowman(bitmap, elapsed):
+    """A snowman builds itself, gets a hat and scarf, and waves."""
+    _draw_xmas_cutscene_snow(bitmap, elapsed)
+    _xmas_rect(bitmap, 0, 29, 64, 3, STATS_WHITE)
+    base_x = -8 + int(min(elapsed / 0.8, 1.0) * 28)
+    _xmas_circle(bitmap, base_x, 23, 5, STATS_WHITE)
+    if elapsed >= 0.8:
+        middle_y = -6 + int(min((elapsed - 0.8) / 0.45, 1.0) * 20)
+        _xmas_circle(bitmap, 20, middle_y, 4, STATS_WHITE)
+    if elapsed >= 1.3:
+        head_y = -4 + int(min((elapsed - 1.3) / 0.4, 1.0) * 11)
+        _xmas_circle(bitmap, 20, head_y, 3, STATS_WHITE)
+    if elapsed >= 1.7:
+        hat_y = -4 + int(min((elapsed - 1.7) / 0.4, 1.0) * 4)
+        _draw_xmas_art(bitmap, XMAS_TOP_HAT_ART, 17, hat_y)
+    if elapsed >= 2.1:
+        bitmap[19, 6] = 0
+        bitmap[21, 6] = 0
+        bitmap[22, 7] = STATS_ORANGE
+        bitmap[23, 7] = STATS_ORANGE
+        _xmas_rect(bitmap, 17, 10, 7, 1, STATS_RED)
+        bitmap[22, 11] = STATS_RED
+        bitmap[22, 12] = STATS_RED
+        bitmap[20, 13] = 0
+        bitmap[20, 16] = 0
+        for step in range(5):
+            _xmas_set(bitmap, 15 - step, 14 - step // 2, STATS_BROWN)
+        waving = int(elapsed * 4) % 2
+        for step in range(5):
+            _xmas_set(bitmap, 25 + step, (14 - step) if waving else (14 - step // 2), STATS_BROWN)
+    if elapsed >= 2.4:
+        shiver = 1 if int(elapsed * 10) % 2 else 0
+        _draw_xmas_centered(bitmap, chart_header_font, "BRRR!", 46 + shiver, 10, STATS_CYAN)
+
+
+def _draw_xmas_cutscene_aurora(bitmap, elapsed):
+    """Northern lights ripple over a snowy cabin with glowing windows."""
+    _xmas_sky(bitmap, elapsed, moon=False)
+    frame_no = int(elapsed * 12)
+    for column in range(64):
+        center = 8 + int(3 * math.sin(column * 0.18 + elapsed * 1.6) + 1.5 * math.sin(column * 0.07 - elapsed * 0.9))
+        if _xmas_noise(column, 3, frame_no) % 8:
+            _xmas_set(bitmap, column, center - 3, STATS_PURPLE)
+        _xmas_set(bitmap, column, center - 2, STATS_CYAN)
+        for row in range(center - 1, center + 2):
+            _xmas_set(bitmap, column, row, STATS_GREEN)
+        _xmas_set(bitmap, column, center + 2, STATS_PINE)
+    _xmas_rect(bitmap, 0, 27, 64, 5, STATS_WHITE)
+    _draw_xmas_art(bitmap, XMAS_PINE_ART, 1, 17)
+    _draw_xmas_art(bitmap, XMAS_PINE_ART, 8, 18)
+    _draw_xmas_art(bitmap, XMAS_CABIN_ART, 36, 14)
+    if (frame_no // 3) % 4 == 0:
+        _xmas_rect(bitmap, 40, 22, 3, 3, STATS_ORANGE)
+    rise = elapsed * 6
+    for puff in range(5):
+        height = (rise + puff * 3.5) % 16
+        puff_y = 13 - int(height)
+        puff_x = 46 + int(height / 3) + XMAS_WOBBLE[(puff + int(rise)) % 8]
+        _xmas_set(bitmap, puff_x, puff_y, STATS_DIM)
+        _xmas_set(bitmap, puff_x + 1, puff_y, STATS_DIM)
+
+
+def _draw_xmas_cutscene_skating(bitmap, elapsed):
+    """A skater glides figure-eights on a frozen pond and leaves a trail."""
+    for tree_x in (2, 12, 22, 32, 42, 52):
+        _draw_xmas_art(bitmap, XMAS_SMALL_TREE_ART, tree_x + 2, 1)
+    for column in range(64):
+        dx = (column - 31.5) / 29.0
+        inside = 1.0 - dx * dx
+        if inside <= 0:
+            continue
+        half = int(9 * inside ** 0.5)
+        _xmas_set(bitmap, column, 20 - half, STATS_CYAN)
+        _xmas_set(bitmap, column, 20 + half, STATS_CYAN)
+    frame_no = int(elapsed * 6)
+    for glint_x, glint_y in ((14, 18), (25, 23), (38, 16), (50, 21), (31, 26)):
+        if (glint_x + frame_no) % 5 == 0:
+            bitmap[glint_x, glint_y] = STATS_WHITE
+    speed = 6.2832 / XMAS_CUTSCENE_DURATION
+    for back in range(1, 26):
+        t = elapsed - back * 0.05
+        if t < 0:
+            break
+        trail_x = 31 + int(20 * math.sin(speed * t))
+        trail_y = 22 + int(5 * math.sin(2 * speed * t))
+        _xmas_set(bitmap, trail_x, trail_y, STATS_DIM)
+    skater_x = 31 + int(20 * math.sin(speed * elapsed))
+    skater_y = 22 + int(5 * math.sin(2 * speed * elapsed))
+    heading_left = math.cos(speed * elapsed) < 0
+    _draw_xmas_art(bitmap, XMAS_SKATER_ART, skater_x - 2, skater_y - 7, flip=heading_left)
+
+
+def _draw_xmas_cutscene_gingerbread(bitmap, elapsed):
+    """Three gingerbread people dance a kick line."""
+    _draw_xmas_cutscene_snow(bitmap, elapsed)
+    beat = int(elapsed * 5)
+    for idx, left_x in enumerate((4, 26, 48)):
+        frame = XMAS_GINGERBREAD_FRAMES[(beat + idx) % 2]
+        hop = 1 if (beat + idx) % 2 else 0
+        _draw_xmas_art(bitmap, frame, left_x + (1 if idx == 2 else 0), 13 - hop)
+    for column in range(64):
+        bitmap[column, 29 + (column % 4 == 1 or column % 4 == 2)] = STATS_WHITE
+
+
+def _draw_xmas_cutscene_bells(bitmap, elapsed):
+    """Two golden bells swing under a red bow: DING, DONG."""
+    swing = (-2, -1, 0, 1, 2, 1, 0, -1)
+    tick = int(elapsed * 8) % 8
+    tilt = swing[tick]
+    _draw_xmas_art(bitmap, XMAS_BOW_ART, 29, 0)
+    for side, center_x, bell_tilt in ((0, 20, tilt), (1, 44, -tilt)):
+        knot_x = 30 if side == 0 else 34
+        for row in range(4, 8):
+            ribbon_x = knot_x + ((center_x - knot_x) * (row - 3)) // 4
+            _xmas_set(bitmap, ribbon_x, row, STATS_RED)
+        for row_idx, row_pixels in enumerate(XMAS_BELL_ART):
+            shift = (bell_tilt * row_idx) // 4
+            for col_idx, pixel_ch in enumerate(row_pixels):
+                color_idx = XMAS_ART_COLORS.get(pixel_ch, 0)
+                if color_idx:
+                    _xmas_set(bitmap, center_x - 5 + col_idx + shift, 8 + row_idx, color_idx)
+        _xmas_circle(bitmap, center_x + (bell_tilt * 9) // 4 - bell_tilt, 18, 1, STATS_BROWN)
+    if tick < 4:
+        _draw_xmas_centered(bitmap, chart_header_font, "DING", 16, 23, STATS_AMBER)
+    else:
+        _draw_xmas_centered(bitmap, chart_header_font, "DONG", 48, 23, STATS_AMBER)
+    sparkle = int(elapsed * 6)
+    for spark_x, spark_y in ((7, 9), (32, 12), (57, 8), (31, 20), (4, 18), (60, 17)):
+        if (spark_x + sparkle) % 3 == 0:
+            bitmap[spark_x, spark_y] = STATS_WHITE
+
+
+def _draw_xmas_cutscene_lights(bitmap, elapsed):
+    """Two swags of chasing Christmas lights frame a seasons greeting."""
+    chase = int(elapsed * 6)
+    for swag in (0, 1):
+        for column in range(64):
+            sag = int(4 * (1 - ((column - 31.5) / 31.5) ** 2))
+            wire_y = (1 + sag) if swag == 0 else (30 - sag)
+            bitmap[column, wire_y] = STATS_PINE
+            if column % 5 == 2:
+                bulb = column // 5
+                if (bulb + chase) % 3 == 0:
+                    color = STATS_DIM
+                else:
+                    color = XMAS_LIGHT_BULB_COLORS[(bulb + swag * 2) % len(XMAS_LIGHT_BULB_COLORS)]
+                step = 1 if swag == 0 else -1
+                _xmas_set(bitmap, column, wire_y + step, color)
+                _xmas_set(bitmap, column, wire_y + 2 * step, color)
+                _xmas_set(bitmap, column + 1, wire_y + step, color)
+                _xmas_set(bitmap, column + 1, wire_y + 2 * step, color)
+    _draw_xmas_centered(bitmap, chart_header_font, "SEASONS", 32, 8, STATS_WHITE)
+    _draw_xmas_centered(
+        bitmap, chart_header_font, "GREETINGS", 32, 16, STATS_RED if chase % 2 else STATS_GREEN
+    )
+
+
+def _xmas_snowball_at(start, from_left, elapsed, flight=0.9):
+    """Return (x, y) of a thrown snowball, or None before/after its flight."""
+    u = (elapsed - start) / flight
+    if u < 0 or u > 1:
+        return None
+    x = 14 + int(35 * u) if from_left else 49 - int(35 * u)
+    return x, 15 - int(40 * u * (1 - u))
+
+
+def _draw_xmas_cutscene_snowballs(bitmap, elapsed):
+    """Two snow forts trade snowballs until two collide mid-air."""
+    _xmas_rect(bitmap, 0, 28, 64, 4, STATS_WHITE)
+    for fort_x in (2, 50):
+        _xmas_rect(bitmap, fort_x, 19, 12, 9, STATS_WHITE)
+        for row in (21, 24):
+            for column in range(fort_x, fort_x + 12):
+                bitmap[column, row] = STATS_DIM
+    left_duck = 0
+    right_duck = 0
+    throws = ((0.2, True), (1.2, False), (2.1, True), (2.1, False))
+    for start, from_left in throws:
+        position = _xmas_snowball_at(start, from_left, elapsed)
+        collide = start >= 2.1 and elapsed - start >= 0.45
+        if position is not None and not collide:
+            _xmas_rect(bitmap, position[0], position[1], 2, 2, STATS_WHITE)
+            if elapsed - start > 0.6:
+                if from_left:
+                    right_duck = 2
+                else:
+                    left_duck = 2
+        if not collide and position is None and 0 < elapsed - start - 0.9 < 0.35 and start < 2.0:
+            splat_x = 50 if from_left else 13
+            frame_no = int(elapsed * 12)
+            for idx in range(8):
+                _xmas_set(
+                    bitmap,
+                    splat_x + _xmas_noise(idx, 5, frame_no) % 5 - 2,
+                    16 + _xmas_noise(idx, 6, frame_no) % 4,
+                    STATS_WHITE if idx % 2 else STATS_DIM,
+                )
+    burst = elapsed - 2.55
+    if 0 <= burst < 0.9:
+        radius = int(burst * 10)
+        for idx in range(10):
+            angle = idx * 0.628
+            _xmas_set(bitmap, 31 + int(radius * math.cos(angle)), 7 + int(radius * math.sin(angle) * 0.6), STATS_WHITE)
+    _draw_xmas_art(bitmap, XMAS_KID_ART, 6, 14 + left_duck)
+    blue_kid = []
+    for row in XMAS_KID_ART:
+        blue_kid.append(row.replace("R", "B"))
+    _draw_xmas_art(bitmap, blue_kid, 53, 14 + right_duck)
+    _xmas_rect(bitmap, 2, 19, 12, 1, STATS_WHITE)
+    _xmas_rect(bitmap, 50, 19, 12, 1, STATS_WHITE)
+
+
+def _draw_xmas_cutscene_cookies(bitmap, elapsed):
+    """Cookies and milk left out for Santa disappear bite by bite."""
+    _draw_xmas_centered(bitmap, chart_header_font, "FOR SANTA", 32, 1, STATS_AMBER)
+    # Santa eats the cookies right to left: two bites each, then only crumbs
+    for idx, (cookie_x, cookie_y) in enumerate(((13, 20), (24, 19), (35, 20))):
+        stage = int(max(elapsed - 0.5, 0.0) / 0.4) - (2 - idx) * 3
+        stage = max(0, min(stage, 3))
+        if stage >= 3:
+            for crumb_dx, crumb_dy in ((-3, 4), (0, 3), (2, 4), (4, 3)):
+                bitmap[cookie_x + crumb_dx, cookie_y + crumb_dy] = STATS_AMBER if crumb_dx % 2 else STATS_BROWN
+            continue
+        _xmas_circle(bitmap, cookie_x, cookie_y, 5, STATS_AMBER)
+        for chip_dx, chip_dy in ((-2, -2), (2, -1), (-1, 2), (3, 2), (0, 0)):
+            bitmap[cookie_x + chip_dx, cookie_y + chip_dy] = STATS_BROWN
+        if stage >= 1:
+            _xmas_circle(bitmap, cookie_x + 5, cookie_y - 3, 2, 0)
+        if stage >= 2:
+            _xmas_circle(bitmap, cookie_x + 5, cookie_y + 2, 2, 0)
+    _xmas_rect(bitmap, 8, 25, 32, 1, STATS_WHITE)
+    _xmas_rect(bitmap, 5, 26, 38, 1, STATS_WHITE)
+    _xmas_rect(bitmap, 7, 27, 34, 1, STATS_DIM)
+    _xmas_rect(bitmap, 48, 9, 1, 19, STATS_DIM)
+    _xmas_rect(bitmap, 57, 9, 1, 19, STATS_DIM)
+    _xmas_rect(bitmap, 48, 28, 10, 1, STATS_DIM)
+    level = 11 + int(min(elapsed / XMAS_CUTSCENE_DURATION, 1.0) * 13)
+    _xmas_rect(bitmap, 49, level, 8, 28 - level, STATS_WHITE)
+
+
+def _draw_xmas_cutscene_bitcoin(bitmap, elapsed):
+    """A present shakes, its lid pops off, and a bitcoin rises out of it."""
+    shake = (-1, 0, 1, 0)[int(elapsed * 16) % 4] if elapsed < 1.2 else 0
+    if elapsed >= 1.5:
+        coin_y = 26 - int(min((elapsed - 1.5) / 0.8, 1.0) * 14)
+        _xmas_circle(bitmap, 32, coin_y, 7, STATS_ORANGE)
+        _draw_xmas_art(bitmap, XMAS_BITCOIN_ART, 29, coin_y - 4)
+        if elapsed >= 2.3:
+            radius = 9 + int((elapsed - 2.3) * 8) % 4
+            for idx in range(8):
+                angle = idx * 0.785 + 0.39
+                color = STATS_AMBER if idx % 2 else STATS_WHITE
+                _xmas_set(bitmap, 32 + int(radius * math.cos(angle)), coin_y + int(radius * math.sin(angle)), color)
+    _xmas_rect(bitmap, 20 + shake, 18, 24, 14, STATS_RED)
+    _xmas_rect(bitmap, 30 + shake, 18, 4, 14, STATS_AMBER)
+    _xmas_rect(bitmap, 20 + shake, 23, 24, 2, STATS_AMBER)
+    lid_t = max(elapsed - 1.2, 0.0)
+    lid_x = 18 + shake + int(lid_t * 30)
+    lid_y = 14 - int(lid_t * 40)
+    if lid_y > -8:
+        _xmas_rect(bitmap, lid_x, lid_y, 28, 4, STATS_RED)
+        _xmas_rect(bitmap, lid_x + 12, lid_y, 4, 4, STATS_AMBER)
+        _draw_xmas_art(bitmap, ("YY..YY", "Y.YY.Y", ".YYYY."), lid_x + 11, lid_y - 3)
+    if elapsed >= 2.6:
+        _draw_xmas_centered(bitmap, chart_loading_font, "STACK", 12, 8, STATS_WHITE)
+        _draw_xmas_centered(bitmap, chart_loading_font, "SATS", 52, 8, STATS_AMBER)
+
+
+def _step_xmas_cutscene(current_time):
+    global xmas_cutscene_last_frame
+    if network_stats_bitmap is None or xmas_cutscene_kind is None or xmas_cutscene_seeds is None:
+        return False
+    if (
+        xmas_cutscene_last_frame is not None
+        and current_time - xmas_cutscene_last_frame < XMAS_FRAME_INTERVAL * 0.75
+    ):
+        return False
+    xmas_cutscene_last_frame = current_time
+    elapsed = max(current_time - display_mode_started, 0.0)
+    bitmap = network_stats_bitmap
+    bitmap.fill(0)
+    if xmas_cutscene_kind == "sleigh":
+        _draw_xmas_cutscene_sleigh(bitmap, elapsed)
+    elif xmas_cutscene_kind == "presents":
+        _draw_xmas_cutscene_presents(bitmap, elapsed)
+    elif xmas_cutscene_kind == "santa":
+        _draw_xmas_cutscene_santa(bitmap, elapsed)
+    elif xmas_cutscene_kind == "fireplace":
+        _draw_xmas_cutscene_fireplace(bitmap, elapsed)
+    elif xmas_cutscene_kind == "skiing":
+        _draw_xmas_cutscene_skiing(bitmap, elapsed)
+    elif xmas_cutscene_kind == "cocoa":
+        _draw_xmas_cutscene_cocoa(bitmap, elapsed)
+    elif xmas_cutscene_kind == "snowman":
+        _draw_xmas_cutscene_snowman(bitmap, elapsed)
+    elif xmas_cutscene_kind == "aurora":
+        _draw_xmas_cutscene_aurora(bitmap, elapsed)
+    elif xmas_cutscene_kind == "skating":
+        _draw_xmas_cutscene_skating(bitmap, elapsed)
+    elif xmas_cutscene_kind == "gingerbread":
+        _draw_xmas_cutscene_gingerbread(bitmap, elapsed)
+    elif xmas_cutscene_kind == "bells":
+        _draw_xmas_cutscene_bells(bitmap, elapsed)
+    elif xmas_cutscene_kind == "lights":
+        _draw_xmas_cutscene_lights(bitmap, elapsed)
+    elif xmas_cutscene_kind == "snowballs":
+        _draw_xmas_cutscene_snowballs(bitmap, elapsed)
+    elif xmas_cutscene_kind == "cookies":
+        _draw_xmas_cutscene_cookies(bitmap, elapsed)
+    elif xmas_cutscene_kind == "bitcoin":
+        _draw_xmas_cutscene_bitcoin(bitmap, elapsed)
+    else:
+        _draw_xmas_cutscene_blizzard(bitmap, elapsed)
+    return True
+
+
+def xmas_animating():
+    """True while a Christmas animation wants a fast main-loop cadence."""
+    if not XMAS_ENABLED:
+        return False
+    if display_mode == "christmas" or display_mode == XMAS_CUTSCENE_MODE:
+        return True
+    return (
+        display_mode == "dashboard"
+        and xmas_in_season
+        and XMAS_DASHBOARD_SNOW
+        and xmas_snow_grid is not None
+    )
+
+
+def step_xmas(current_time):
+    """Advance the Christmas screen or dashboard snowfall without blocking."""
+    if not XMAS_ENABLED:
+        return False
+    if display_mode == "christmas":
+        return _step_xmas_screen(current_time)
+    if display_mode == XMAS_CUTSCENE_MODE:
+        return _step_xmas_cutscene(current_time)
+    if display_mode == "dashboard":
+        return _step_xmas_dashboard_snow(current_time)
+    return False
+
+
 def render_network_stats(mode):
     """Render the active network-stats screen into the shared bitmap when changed."""
     global network_stats_render_key
@@ -5549,6 +6834,11 @@ def render_network_stats(mode):
             OBITUARY_QUOTE_TICKER_ENABLED,
             obituary_shown_count,
         )
+    elif mode == "christmas":
+        xmas_today = _xmas_today()
+        render_key = ("christmas", display_mode_started, xmas_today)
+    elif mode == XMAS_CUTSCENE_MODE:
+        render_key = (XMAS_CUTSCENE_MODE, display_mode_started)
     else:
         return
     if render_key == network_stats_render_key:
@@ -5590,6 +6880,10 @@ def render_network_stats(mode):
         render_sats_usd_screen(last_displayed_btc_price, btc_historical_prices)
     elif mode == "obituaries":
         render_obituary_screen(obituary_active, obituary_total)
+    elif mode == "christmas":
+        render_xmas_screen(xmas_today)
+    elif mode == XMAS_CUTSCENE_MODE:
+        start_xmas_cutscene()
     network_stats_render_key = render_key
 
 
@@ -5598,6 +6892,7 @@ def update_display_mode(current_time):
     global network_stats_visible, ath_pending_interrupt, btc_gold_history_cycle_idx
     global obituary_shown_count
     global zap_active_alert, network_stats_render_key
+    global xmas_cutscene_next, xmas_cutscene_kind
 
     gauge_ready = FEAR_GREED_ENABLED and fear_greed_value is not None
     chart_ready = conf_display_chart_enabled and (
@@ -5646,11 +6941,13 @@ def update_display_mode(current_time):
     sats_usd_ready = SATS_USD_ENABLED and btc_price_ok
     obituary_ready = OBITUARY_ENABLED and obituary_active is not None
     obituary_duration = _obituary_screen_duration(obituary_active) if obituary_ready else max(int(OBITUARY_SHOW_FOR), 1)
+    xmas_ready = update_xmas_season(current_time) and network_stats_bitmap is not None
 
     # Thematic 4-chapter order:
     # 1. Celebrations -> 2. Market & Price -> 3. Sound Money & Macro -> 4. Network & Milestones
     feature_schedule = (
         ("all time high", ath_ready, max(int(ATH_SHOW_FOR), 1)),
+        ("christmas", xmas_ready, max(int(XMAS_SHOW_FOR), 1)),
         ("24h chart", chart_ready, max(int(conf_display_chart_duration), 1)),
         ("fear & greed", gauge_ready, max(int(FEAR_GREED_SHOW_FOR), 1)),
         ("btc history table", btc_price_history_ready, max(int(BTC_PRICE_HISTORY_SHOW_FOR), 1)),
@@ -5716,6 +7013,9 @@ def update_display_mode(current_time):
     ):
         zap_active_alert = zap_pending_alerts.pop(0)
         next_mode = "zap alert"
+    elif display_mode == XMAS_CUTSCENE_MODE:
+        if elapsed >= XMAS_CUTSCENE_DURATION or not xmas_in_season:
+            next_mode = xmas_cutscene_next or "dashboard"
     elif display_mode == "dashboard":
         ticker_hold_active = (
             last_ticker_finished is not None
@@ -5742,7 +7042,17 @@ def update_display_mode(current_time):
         if current_index is None:
             next_mode = "dashboard"
 
+    if (
+        next_mode != display_mode
+        and display_mode != XMAS_CUTSCENE_MODE
+        and _xmas_cutscene_wanted(display_mode, next_mode)
+    ):
+        xmas_cutscene_next = next_mode
+        next_mode = XMAS_CUTSCENE_MODE
+
     if next_mode != display_mode:
+        if display_mode == XMAS_CUTSCENE_MODE:
+            xmas_cutscene_kind = None
         if display_mode == "btc gold history":
             btc_gold_history_cycle_idx += 1
         elif display_mode == "obituaries":
@@ -5770,6 +7080,8 @@ def update_display_mode(current_time):
             "supply",
             "sats usd",
             "obituaries",
+            "christmas",
+            XMAS_CUTSCENE_MODE,
         )
         if fear_greed_visible:
             render_fear_greed_gauge()
@@ -5789,8 +7101,13 @@ def update_display_mode(current_time):
             layer is not fear_greed_grid
             and layer is not price_chart_grid
             and layer is not network_stats_grid
+            and layer is not xmas_snow_grid
         ):
             layer.hidden = display_mode != "dashboard"
+    if xmas_snow_grid is not None:
+        xmas_snow_grid.hidden = not (
+            display_mode == "dashboard" and xmas_in_season and XMAS_DASHBOARD_SNOW
+        )
 
 
 def maybe_collect_garbage(current_time):
@@ -6020,6 +7337,7 @@ while True:
     current_time = time.monotonic()
     update_display_mode(current_time)
     step_obituary_ticker(current_time)
+    step_xmas(current_time)
     # **Conditional Display: Ticker or Time**
     if conf_display_ticker_enabled and display_mode == "dashboard":
         # Check if it's time to fetch and scroll the ticker
@@ -6039,6 +7357,9 @@ while True:
                 else:
                     timed_print("Keeping old ticker due to fetch error.")
                 ticker_message = None
+            # Snow can't animate during the blocking scroll, so hide it until the scroll ends
+            if xmas_snow_grid is not None:
+                xmas_snow_grid.hidden = True
             # Scroll the ticker text (blocking call)
             matrixportal.scroll_text(conf_display_ticker_speed)
             ticker_finished_time = time.monotonic()
@@ -6081,4 +7402,6 @@ while True:
         and conf_display_ticker_speed < loop_sleep
     ):
         loop_sleep = conf_display_ticker_speed
+    if xmas_animating() and 0 < XMAS_FRAME_INTERVAL < loop_sleep:
+        loop_sleep = XMAS_FRAME_INTERVAL
     time.sleep(loop_sleep)
