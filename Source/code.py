@@ -185,12 +185,14 @@ SATS_USD_SHOW_FOR = 12            # Seconds the Sats per Dollar screen stays on 
 # optionally scrolls the real quote (falling back to the headline when > 220
 # chars so quotes are never awkwardly truncated mid-thought).
 OBITUARY_ENABLED = True
-OBITUARY_SHOW_FOR = 12            # Static fallback duration (s) when quote ticker is disabled
-OBITUARY_QUOTE_TICKER_ENABLED = True  # True: scroll publisher + quote/headline; False: static publisher
-OBITUARY_QUOTE_MAX_CHARS = 220    # Quotes <= this length scroll in full; longer quotes use the headline
-OBITUARY_TICKER_PAUSE = 1.2       # Seconds to pause at x=2 before scrolling begins
-OBITUARY_TICKER_TAIL_PX = 10      # Extra pixels to scroll past left edge before finishing
-OBITUARY_TICKER_MAX_DURATION = 35 # Safety ceiling (s) for a single obituary scroll pass
+OBITUARY_SHOW_FOR = 12                 # Static fallback duration (s) when quote ticker is disabled
+OBITUARY_QUOTE_TICKER_ENABLED = True   # True: scroll publisher + quote/headline; False: static publisher
+OBITUARY_QUOTE_MAX_CHARS = 220         # Quotes <= this length scroll in full; longer quotes use the headline
+OBITUARY_TICKER_PAUSE = 1.2            # Seconds to pause at x=2 before scrolling begins
+OBITUARY_TICKER_TAIL_PX = 12           # Extra pixels to scroll past left edge before finishing
+OBITUARY_TICKER_LOOP_GAP_PX = 36       # Blank pixel gap between pass 1 and pass 2 on shorter quotes
+OBITUARY_TICKER_REPEAT_MAX_DURATION = 28  # Repeat shorter quotes twice when 2 full passes fit within this (s)
+OBITUARY_TICKER_MAX_DURATION = 65      # Safety ceiling (s) so long quotes finish even at slower speeds
 OBITUARY_REFRESH_INTERVAL = 21600 # Refresh a fresh batch of obituaries every 6 hours
 OBITUARY_MIN_BATCH_REFRESH = 1800 # Min seconds between fresh-year fetches once a batch is exhausted
 OBITUARY_FIRST_YEAR = 2010
@@ -4271,15 +4273,40 @@ def _measure_obituary_ticker_width(segments):
     return total_w
 
 
-def _obituary_screen_duration(record):
-    """Compute display duration (s) for the active obituary screen."""
+def _obituary_ticker_plan(record):
+    """Return (passes, pass_stride, duration) for scrolling the active obituary ticker."""
     if not OBITUARY_QUOTE_TICKER_ENABLED or record is None:
-        return max(int(OBITUARY_SHOW_FOR), 1)
+        return (1, 0, float(max(int(OBITUARY_SHOW_FOR), 1)))
     segments = _obituary_ticker_segments(record)
     strip_w = _measure_obituary_ticker_width(segments)
     speed = conf_display_ticker_speed if conf_display_ticker_speed > 0 else 0.03
-    raw = OBITUARY_TICKER_PAUSE + (strip_w + OBITUARY_TICKER_TAIL_PX) * speed + 0.4
-    return min(float(OBITUARY_TICKER_MAX_DURATION), max(5.0, raw))
+    pass_stride = max(strip_w + OBITUARY_TICKER_LOOP_GAP_PX, 64)
+    single_dur = (
+        OBITUARY_TICKER_PAUSE
+        + (strip_w + 2 + OBITUARY_TICKER_TAIL_PX) * speed
+        + 0.6
+    )
+    double_dur = (
+        OBITUARY_TICKER_PAUSE
+        + (pass_stride + strip_w + 2 + OBITUARY_TICKER_TAIL_PX) * speed
+        + 0.6
+    )
+    if strip_w > 0 and double_dur <= OBITUARY_TICKER_REPEAT_MAX_DURATION:
+        return (
+            2,
+            pass_stride,
+            min(float(OBITUARY_TICKER_MAX_DURATION), max(5.0, double_dur)),
+        )
+    return (
+        1,
+        pass_stride,
+        min(float(OBITUARY_TICKER_MAX_DURATION), max(5.0, single_dur)),
+    )
+
+
+def _obituary_screen_duration(record):
+    """Compute display duration (s) for the active obituary screen."""
+    return _obituary_ticker_plan(record)[2]
 
 
 def _truncate_obituary_static_text(font, text, max_width=60):
@@ -4569,41 +4596,45 @@ def update_obituary_data(current_time):
         )
 
 
-def _draw_obituary_ticker_band(bitmap, segments, scroll_x):
+def _draw_obituary_ticker_band(bitmap, segments, scroll_x, passes=1, pass_stride=0):
     """Draw only visible glyphs of the obituary quote ticker into rows y=16..22."""
     if bitmap is None or chart_loading_font is None:
         return
     band = bytearray(64 * 7)
     if segments:
-        cursor = scroll_x
-        # Fixed text_top=-5 keeps caps on y=17..21, '$' on y=16..22, ',' descender on y=22
-        done = False
-        for seg_text, color_index in segments:
-            if done:
+        total_passes = passes if (passes > 1 and pass_stride > 0) else 1
+        for pass_idx in range(total_passes):
+            cursor = scroll_x + pass_idx * pass_stride
+            if cursor >= 64:
                 break
-            for ch in seg_text:
-                glyph = chart_loading_font.get_glyph(ord(ch))
-                if glyph is None:
-                    continue
-                advance = 2 if ch == " " else glyph.width + 1
-                if cursor >= 64:
-                    done = True
+            # Fixed text_top=-5 keeps caps on y=17..21, '$' on y=16..22, ',' descender on y=22
+            done = False
+            for seg_text, color_index in segments:
+                if done:
                     break
-                if cursor + glyph.width > 0:
-                    glyph_y = 1 + (-glyph.height - glyph.dy + 5)
-                    trim_tall_plus = ch == "+" and glyph.width == 3 and glyph.height == 5
-                    for row in range(glyph.height):
-                        if trim_tall_plus and (row == 0 or row == 4):
-                            continue
-                        by = glyph_y + row
-                        if 0 <= by < 7:
-                            row_off = by * 64
-                            for column in range(glyph.width):
-                                if glyph.bitmap[column, row]:
-                                    px = cursor + column
-                                    if 0 <= px < 64:
-                                        band[row_off + px] = color_index
-                cursor += advance
+                for ch in seg_text:
+                    glyph = chart_loading_font.get_glyph(ord(ch))
+                    if glyph is None:
+                        continue
+                    advance = 2 if ch == " " else glyph.width + 1
+                    if cursor >= 64:
+                        done = True
+                        break
+                    if cursor + glyph.width > 0:
+                        glyph_y = 1 + (-glyph.height - glyph.dy + 5)
+                        trim_tall_plus = ch == "+" and glyph.width == 3 and glyph.height == 5
+                        for row in range(glyph.height):
+                            if trim_tall_plus and (row == 0 or row == 4):
+                                continue
+                            by = glyph_y + row
+                            if 0 <= by < 7:
+                                row_off = by * 64
+                                for column in range(glyph.width):
+                                    if glyph.bitmap[column, row]:
+                                        px = cursor + column
+                                        if 0 <= px < 64:
+                                            band[row_off + px] = color_index
+                    cursor += advance
     for row in range(7):
         py = 16 + row
         row_off = row * 64
@@ -4742,8 +4773,13 @@ def step_obituary_ticker(current_time):
         target_x = 2 - int((elapsed - OBITUARY_TICKER_PAUSE) / speed)
     if target_x == obituary_ticker_last_x:
         return False
+    passes, pass_stride, _ = _obituary_ticker_plan(obituary_active)
     _draw_obituary_ticker_band(
-        network_stats_bitmap, _obituary_ticker_segments(obituary_active), target_x
+        network_stats_bitmap,
+        _obituary_ticker_segments(obituary_active),
+        target_x,
+        passes=passes,
+        pass_stride=pass_stride,
     )
     obituary_ticker_last_x = target_x
     return True
@@ -5171,6 +5207,17 @@ ota_download_stage_if_needed()
 # -----------------------------------------------------------------------------
 while True:
     current_time = time.monotonic()
+    if display_mode == "obituaries" and OBITUARY_QUOTE_TICKER_ENABLED:
+        update_night_dimming(current_time)
+        update_display_mode(current_time)
+        step_obituary_ticker(current_time)
+        loop_sleep = device_button_check_interval
+        if conf_display_ticker_speed > 0:
+            step_sleep = max(0.005, conf_display_ticker_speed * 0.5)
+            if step_sleep < loop_sleep:
+                loop_sleep = step_sleep
+        time.sleep(loop_sleep)
+        continue
 
     maybe_backfill_chart_history(current_time)
 
@@ -5299,7 +5346,8 @@ while True:
         display_mode == "obituaries"
         and OBITUARY_QUOTE_TICKER_ENABLED
         and conf_display_ticker_speed > 0
-        and conf_display_ticker_speed < loop_sleep
     ):
-        loop_sleep = conf_display_ticker_speed
+        step_sleep = max(0.005, conf_display_ticker_speed * 0.5)
+        if step_sleep < loop_sleep:
+            loop_sleep = step_sleep
     time.sleep(loop_sleep)

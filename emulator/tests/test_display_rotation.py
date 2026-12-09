@@ -42,7 +42,8 @@ FUNCTIONS = {
     "render_supply_screen", "render_sats_usd_screen",
     "_normalize_obituary_text", "_format_obituary_date", "_format_obituary_price",
     "_select_obituary_ticker_text", "_obituary_ticker_segments",
-    "_measure_obituary_ticker_width", "_obituary_screen_duration",
+    "_measure_obituary_ticker_width", "_obituary_ticker_plan",
+    "_obituary_screen_duration",
     "_truncate_obituary_static_text", "_parse_obituary_year_counts",
     "_parse_obituary_bitcoindeaths",
     "_parse_obituary_bitcoinsdead", "fetch_obituary_batch",
@@ -2315,6 +2316,83 @@ class BitcoinObituariesTests(unittest.TestCase):
         }
         self.assertTrue(band_static)
         self.assertTrue(all(c == fw["STATS_WHITE"] for c in band_static.values()))
+
+    def test_obituary_ticker_full_scroll_and_short_quote_two_pass_repeat(self):
+        fw = self.firmware
+        fw["obituary_total"] = 515
+        fw["display_mode"] = "obituaries"
+        fw["display_mode_started"] = 100.0
+        fw["OBITUARY_QUOTE_TICKER_ENABLED"] = True
+
+        # Short quote -> runs 2 full passes cleanly within repeat budget
+        short_rec = (
+            "NOV 30 2022",
+            17168.0,
+            "ECB",
+            "BITCOIN'S LAST STAND",
+            "BITCOIN'S LAST STAND",
+            460,
+        )
+        fw["conf_display_ticker_speed"] = 0.03
+        passes, stride, dur = fw["_obituary_ticker_plan"](short_rec)
+        self.assertEqual(passes, 2)
+        self.assertGreaterEqual(stride, 64)
+        self.assertLessEqual(dur, fw["OBITUARY_TICKER_REPEAT_MAX_DURATION"])
+
+        fw["obituary_pool"] = [short_rec]
+        fw["obituary_active"] = short_rec
+        fw["render_network_stats"]("obituaries")
+
+        # When pass 1 has scrolled off left, pass 2's amber publisher glides in on screen
+        t_pass2_start = 100.0 + fw["OBITUARY_TICKER_PAUSE"] + (stride + 2) * 0.03
+        self.assertTrue(fw["step_obituary_ticker"](t_pass2_start))
+        band_pass2 = {
+            c for (x, y), c in fw["network_stats_bitmap"].pixels.items()
+            if 16 <= y <= 22 and c != 0
+        }
+        self.assertIn(fw["STATS_AMBER"], band_pass2)
+        self.assertIn(fw["STATS_WHITE"], band_pass2)
+
+        # Right at the end of duration, pass 2 has completely cleared the left edge
+        fw["step_obituary_ticker"](100.0 + dur)
+        band_end = {
+            c for (x, y), c in fw["network_stats_bitmap"].pixels.items()
+            if 16 <= y <= 22 and c != 0
+        }
+        self.assertEqual(band_end, set())
+
+        # Long quote (~210 chars) at slower speed (0.05s/px) -> 1 pass, NOT cut off at 35s
+        long_quote = "BITCOIN IS A SPECULATIVE BUBBLE WITH NO INTRINSIC VALUE AND WILL COLLAPSE TO ZERO SOONER OR LATER BECAUSE NOBODY USES IT AS MONEY AND EVERY CENTRAL BANK WILL BAN IT FOREVER."
+        long_rec = (
+            "DEC 04 2013",
+            1147.25,
+            "BLOOMBERG BUSINESSWEEK",
+            "BITCOIN IS A BUBBLE",
+            long_quote,
+            30,
+        )
+        fw["conf_display_ticker_speed"] = 0.05
+        passes_l, _, dur_l = fw["_obituary_ticker_plan"](long_rec)
+        self.assertEqual(passes_l, 1)
+        self.assertGreater(dur_l, 35.0)
+        self.assertLessEqual(dur_l, fw["OBITUARY_TICKER_MAX_DURATION"])
+
+        fw["obituary_active"] = long_rec
+        fw["render_network_stats"]("obituaries")
+        # At 35s (old cutoff), the quote is STILL visible scrolling on screen
+        fw["step_obituary_ticker"](100.0 + 35.0)
+        band_at_35 = {
+            c for (x, y), c in fw["network_stats_bitmap"].pixels.items()
+            if 16 <= y <= 22 and c != 0
+        }
+        self.assertTrue(band_at_35)
+        # By dur_l, the entire long quote has cleanly cleared the left edge
+        fw["step_obituary_ticker"](100.0 + dur_l)
+        band_after_end = {
+            c for (x, y), c in fw["network_stats_bitmap"].pixels.items()
+            if 16 <= y <= 22 and c != 0
+        }
+        self.assertEqual(band_after_end, set())
 
     def test_rotation_integration_randomizes_between_cycles_and_cloud_settings(self):
         fw = self.firmware
