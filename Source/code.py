@@ -449,7 +449,7 @@ XMAS_PRESENTS = (
 # Short full-screen animations when the dashboard hands off to the screen
 # rotation and when the rotation returns to the dashboard (season only).
 XMAS_CUTSCENES_ENABLED = True
-XMAS_CUTSCENE_DURATION = 6.0       # Seconds per cut scene
+XMAS_CUTSCENE_DURATION = 8.0       # Seconds per cut scene
 XMAS_CUTSCENE_FRAME_INTERVAL = 0.05  # Seconds between cut scene frames (20 fps target)
 XMAS_HOLD_FETCHES_IN_CUTSCENE = True  # Wait to fetch data until a cut scene ends, so it never freezes
 XMAS_LOG_FPS = True               # Log the frame rate of each cut scene on the serial console
@@ -6911,6 +6911,7 @@ def _draw_xmas_cutscene_snowballs(bitmap, elapsed):
     throws = (
         (0.2, True, False), (1.2, False, False), (2.2, True, False),
         (3.1, False, False), (4.2, True, True), (4.2, False, True),
+        (5.6, True, False), (6.5, False, False),
     )
     for start, from_left, mid_air in throws:
         position = _xmas_snowball_at(start, from_left, elapsed)
@@ -6956,7 +6957,9 @@ def _draw_xmas_cutscene_cookies(bitmap, elapsed):
     """Cookies and milk left out for Santa disappear bite by bite."""
     # Santa eats the cookies right to left: two bites each, then only crumbs
     for idx, (cookie_x, cookie_y) in enumerate(((13, 20), (24, 19), (35, 20))):
-        stage = int(max(elapsed - 0.5, 0.0) / 0.5) - (2 - idx) * 3
+        # Nine bites spread over the scene, leaving a moment of crumbs at the end
+        bite_every = max((XMAS_CUTSCENE_DURATION - 1.25) / 9, 0.3)
+        stage = int(max(elapsed - 0.5, 0.0) / bite_every) - (2 - idx) * 3
         stage = max(0, min(stage, 3))
         if stage >= 3:
             for crumb_dx, crumb_dy in ((-3, 4), (0, 3), (2, 4), (4, 3)):

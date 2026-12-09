@@ -3278,7 +3278,7 @@ class ChristmasCutsceneTests(unittest.TestCase):
                 fw["start_xmas_cutscene"]()
                 fw["xmas_cutscene_kind"] = kind
                 fw["display_mode_started"] = 0.0
-            for step in range(25):
+            for step in range(int(plain["XMAS_CUTSCENE_DURATION"] / 0.25) + 1):
                 t = step * 0.25
                 frames = []
                 for fw in (plain, fast):
