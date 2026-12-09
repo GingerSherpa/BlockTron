@@ -6124,10 +6124,18 @@ def _xmas_log_cutscene_stats(current_time):
     frames = stats[0]
     shown_for = (_xmas_now_ns(current_time) - xmas_cutscene_started_ns) / 1000000000
     fps = frames / shown_for if shown_for > 0 else 0.0
+    # One %-format string: CircuitPython cannot join adjacent f-strings that hold {fields}
     timed_print(
-        f"Cut scene {xmas_cutscene_kind}: {frames} frames in {shown_for:.1f}s ({fps:.1f} fps), "
-        f"draw avg {stats[1] // frames // 1000000} ms max {stats[2] // 1000000} ms, "
-        f"longest gap {stats[3] // 1000000} ms"
+        "Cut scene %s: %d frames in %.1fs (%.1f fps), draw avg %d ms max %d ms, longest gap %d ms"
+        % (
+            xmas_cutscene_kind,
+            frames,
+            shown_for,
+            fps,
+            stats[1] // frames // 1000000,
+            stats[2] // 1000000,
+            stats[3] // 1000000,
+        )
     )
 
 
