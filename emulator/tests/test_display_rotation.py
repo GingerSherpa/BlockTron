@@ -91,6 +91,13 @@ FUNCTIONS = {
     "_draw_xmas_cutscene_cookies", "_draw_xmas_cutscene_bitcoin",
     "_xmas_now_ns", "_xmas_anchor_ns", "_xmas_frame_due", "_xmas_set_refresh_hold",
     "_xmas_push_frame", "_xmas_log_cutscene_stats", "xmas_hold_fetches", "xmas_next_frame_delay",
+    "xmas_prof_mark",
+    "xmas_skip_mode_check", "_xmas_tools", "_xmas_new_bitmap", "_xmas_blit", "_xmas_art_sprite",
+    "_xmas_blit_art", "_xmas_text_sprite", "_xmas_circle_pixels", "_xmas_light_wire_y",
+    "_draw_xmas_still_fireplace", "_draw_xmas_still_skiing", "_draw_xmas_still_cocoa",
+    "_draw_xmas_still_aurora", "_draw_xmas_still_skating", "_draw_xmas_still_gingerbread",
+    "_draw_xmas_still_lights", "_draw_xmas_still_snowballs", "_draw_xmas_still_cookies",
+    "_draw_xmas_still_sleigh", "_draw_xmas_still", "_xmas_start_frame",
 }
 STATE_NAMES = {
     "GLOBAL_DIM_LEVEL", "active_dim_level", "last_night_dim_check",
@@ -146,6 +153,66 @@ class Bitmap:
         if not (0 <= column < 64 and 0 <= row < 32):
             raise AssertionError(f"pixel outside display: {position}")
         self.pixels[position] = color
+
+
+class FakeSpriteBitmap:
+    """displayio.Bitmap stand-in for cached sprites and backgrounds."""
+
+    def __init__(self, width, height, value_count):
+        self.width = width
+        self.height = height
+        self.data = {}
+
+    def __getitem__(self, position):
+        return self.data.get(position, 0)
+
+    def __setitem__(self, position, color):
+        column, row = position
+        if not (0 <= column < self.width and 0 <= row < self.height):
+            raise AssertionError(f"pixel outside sprite: {position}")
+        self.data[position] = color
+
+
+def fake_bitmaptools():
+    """bitmaptools stand-in that behaves like CircuitPython 9.2 on the board.
+
+    Measured on the device: blit raises ValueError for a negative x or y and clips at the
+    right and bottom edges of the destination.
+    """
+
+    def blit(dest, source, x, y, *, x1=0, y1=0, x2=None, y2=None,
+             skip_source_index=None, skip_dest_index=None):
+        dest_w = getattr(dest, "width", 64)
+        dest_h = getattr(dest, "height", 32)
+        if not 0 <= x <= dest_w:
+            raise ValueError(f"x must be 0-{dest_w}")
+        if not 0 <= y <= dest_h:
+            raise ValueError(f"y must be 0-{dest_h}")
+        x2 = source.width if x2 is None else x2
+        y2 = source.height if y2 is None else y2
+        for src_y in range(y1, y2):
+            dest_y = y + src_y - y1
+            if dest_y >= dest_h:
+                break
+            for src_x in range(x1, x2):
+                dest_x = x + src_x - x1
+                if dest_x >= dest_w:
+                    break
+                value = source[src_x, src_y]
+                if skip_source_index is not None and value == skip_source_index:
+                    continue
+                dest[dest_x, dest_y] = value
+
+    def fill_region(dest, x1, y1, x2, y2, value):
+        for row in range(y1, y2):
+            for column in range(x1, x2):
+                dest[column, row] = value
+
+    return SimpleNamespace(blit=blit, fill_region=fill_region)
+
+
+def lit_pixels(bitmap):
+    return {position: color for position, color in bitmap.pixels.items() if color}
 
 
 def load_bdf_font(filename):
@@ -3196,6 +3263,58 @@ class ChristmasCutsceneTests(unittest.TestCase):
         self.assertEqual(fw["xmas_next_frame_delay"](t + 1.0), 0.0)
         fw["XMAS_HOLD_FETCHES_IN_CUTSCENE"] = False
         self.assertFalse(fw["xmas_hold_fetches"]())
+
+
+    def test_sprite_drawing_matches_pixel_drawing_in_every_cutscene(self):
+        plain = self.firmware
+        fast = firmware_namespace()
+        fast["bitmaptools"] = fake_bitmaptools()
+        fast["displayio"] = SimpleNamespace(Bitmap=FakeSpriteBitmap)
+        for fw in (plain, fast):
+            fw["display_mode"] = fw["XMAS_CUTSCENE_MODE"]
+        for kind in plain["XMAS_CUTSCENES"]:
+            for fw in (plain, fast):
+                random.seed(7)
+                fw["start_xmas_cutscene"]()
+                fw["xmas_cutscene_kind"] = kind
+                fw["display_mode_started"] = 0.0
+            for step in range(25):
+                t = step * 0.25
+                frames = []
+                for fw in (plain, fast):
+                    fw["xmas_cutscene_last_frame"] = None
+                    fw["_step_xmas_cutscene"](t)
+                    frames.append(lit_pixels(fw["network_stats_bitmap"]))
+                self.assertEqual(frames[0], frames[1], f"{kind} at {t}s")
+        self.assertGreater(len(fast["xmas_sprite_cache"]), 20)
+        self.assertEqual(set(fast["xmas_background_cache"]), set(fast["XMAS_BACKGROUND_SCENES"]))
+
+    def test_sprite_text_matches_pixel_text_on_the_christmas_screen(self):
+        for date in ((12, 8), (12, 24), (12, 25)):
+            screens = []
+            for use_tools in (False, True):
+                fw = firmware_namespace()
+                if use_tools:
+                    fw["bitmaptools"] = fake_bitmaptools()
+                    fw["displayio"] = SimpleNamespace(Bitmap=FakeSpriteBitmap)
+                fw["XMAS_PREVIEW_DATE"] = date
+                fw["render_xmas_screen"](fw["_xmas_today"]())
+                screens.append(lit_pixels(fw["network_stats_bitmap"]))
+            self.assertEqual(screens[0], screens[1], date)
+            self.assertGreater(len(screens[0]), 100)
+
+    def test_schedule_check_is_skipped_mid_cutscene_and_throttled_on_christmas(self):
+        fw = self.firmware
+        t = self._enter_cutscene()
+        self.assertTrue(fw["xmas_skip_mode_check"](t + 1.0))
+        fw["zap_pending_alerts"].append((21, "BOB", "HI"))
+        self.assertFalse(fw["xmas_skip_mode_check"](t + 1.1))
+        fw["zap_pending_alerts"].clear()
+        t += fw["XMAS_CUTSCENE_DURATION"]
+        fw["update_display_mode"](t)
+        self.assertEqual(fw["display_mode"], "christmas")
+        self.assertTrue(fw["xmas_skip_mode_check"](t + 0.2))
+        self.assertFalse(fw["xmas_skip_mode_check"](t + fw["XMAS_MODE_CHECK_INTERVAL"]))
 
 
 if __name__ == "__main__":
