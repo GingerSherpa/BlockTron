@@ -38,6 +38,50 @@ Designed for Adafruit CircuitPython 9.2.7 on 2025-04-01; Adafruit MatrixPortal S
 - Go to command palette and type "Tasks: Run Tasks"
 - Select or Type "Deploy to CircuitPython Device"
 
+# Local Display Emulator (Dev Only)
+Preview the 64x32 LED panel and prototype new screen concepts locally without
+copying files to the physical device (`emulator/` is strictly dev tooling and
+is never deployed to `CIRCUITPY`):
+
+```bash
+python3 emulator/server.py
+```
+
+This requires Python 3.10 or newer and no third-party packages. On Windows, use
+`py emulator\server.py`. Then open
+[http://127.0.0.1:8765](http://127.0.0.1:8765), or run the VS Code task
+`Preview LED Display`.
+
+### Features
+- **BTC dashboard & ticker preview:** reads text layers from `Source/code.py`
+  and all checked-in `Source/fonts/*.bdf` fonts without importing firmware or
+  exposing Wi-Fi settings, API URLs, or device keys.
+- **Standalone concept screen sandbox:** drop any Python script into
+  `emulator/screens/` (see `emulator/screens/example_concept.py`) or pass
+  `--screen path/to/concept.py` to prototype any 64x32 bitmap screen using the
+  zero-dependency `displayio` shims in `emulator/shims.py`. Declare `PARAMS`
+  and `PRESETS` to get live sidebar controls and hot reload on save.
+- **Layout debugging & PNG export:** hover the panel for `(x, y)` coordinates
+  and pixel colors, toggle center/margin `Guides`, adjust LED brightness
+  (1–10), and click `Save PNG` to export clean screenshots for PRs.
+- **Branch-switch safe:** the browser UI is loaded into memory at startup, and
+  `--project-root` lets a stable emulator checkout watch another worktree:
+
+```bash
+python3 /path/to/emulator-checkout/emulator/server.py \
+  --project-root /path/to/feature-checkout \
+  --screen /path/to/my_concept.py
+```
+
+Run its dependency-free test suite with:
+
+```bash
+python3 -m unittest discover -s emulator/tests -v
+```
+
+The emulator covers display layout and concept prototyping only. Network, OTA,
+memory, and hardware behavior still require a MatrixPortal device.
+
 # Important Identifiers
 - microconstroller.nvm has a few flags:
   - Index 0:
