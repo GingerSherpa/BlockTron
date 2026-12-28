@@ -122,7 +122,10 @@ scheduler (each has a dedicated `*_ENABLED` toggle and `*_SHOW_FOR` duration in
   `T`, 30-day percent change, and a 30-point sparkline.
 - **Lightning Network Stats** (`LIGHTNING_ENABLED = True`): polls
   `mempool.space/api/v1/lightning/statistics/latest` every hour to display
-  public BTC capacity, node count, and channel count.
+  public BTC capacity, node count, and channel count. mempool.space's servers can
+  return snapshots of very different ages, so an older snapshot never replaces a
+  newer one, and the title shows the snapshot date (e.g. `LN AUG 30 2026`) when
+  it is more than `LIGHTNING_STALE_DAYS` (3) days old.
 
 Run the firmware rotation and renderer tests with
 `python3 -m unittest discover -s emulator/tests -v`.

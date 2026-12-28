@@ -115,6 +115,11 @@ LIGHTNING_ENABLED = True
 LIGHTNING_SHOW_FOR = 12         # Seconds the Lightning stats screen stays on screen
 LIGHTNING_REFRESH_INTERVAL = 3600  # Seconds between mempool.space Lightning fetches
 LIGHTNING_API_URL = "https://mempool.space/api/v1/lightning/statistics/latest"
+LIGHTNING_STALE_DAYS = 3  # Snapshots older than this show their date in the title
+LIGHTNING_MONTHS = (
+    "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+    "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+)
 
 STATS_PROGRESS_BAR_TICKS = False  # Set True to show 25%/50%/75% tick marks inside progress bars
 
@@ -2659,8 +2664,47 @@ def render_hashrate_screen(hr_data):
     network_stats_bitmap[last_x, last_y] = STATS_WHITE
 
 
+def _parse_lightning_date(value):
+    """Parse an ISO timestamp's date into (year, month, day), or None."""
+    try:
+        year, month, day = (int(part) for part in value[:10].split("-"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if year < 2018 or not 1 <= month <= 12 or not 1 <= day <= 31:
+        return None
+    return (year, month, day)
+
+
+def _days_since_epoch(year, month, day):
+    """Convert a calendar date to whole days since 1970-01-01."""
+    if month <= 2:
+        year -= 1
+        month += 12
+    return (
+        365 * year + year // 4 - year // 100 + year // 400
+        + (153 * (month - 3) + 2) // 5 + day - 719469
+    )
+
+
+def _lightning_title(snapshot_date):
+    """Return the screen title, dated unless the snapshot is known to be recent."""
+    if snapshot_date is None:
+        return "LN DATE UNKNOWN"
+    now = int(time.time())
+    # Before NTP sync the age is unknown, so show the date.
+    if now >= 1700000000:
+        age_days = now // 86400 - _days_since_epoch(*snapshot_date)
+        if age_days <= LIGHTNING_STALE_DAYS:
+            return "LIGHTNING"
+    year, month, day = snapshot_date
+    return "LN {} {} {}".format(LIGHTNING_MONTHS[month - 1], day, year)
+
+
 def _parse_lightning_payload(payload):
-    """Parse mempool.space Lightning stats JSON into (btc_capacity, nodes, channels)."""
+    """Parse mempool.space Lightning stats JSON.
+
+    Returns (btc_capacity, nodes, channels, snapshot_date), or None if invalid.
+    """
     if not isinstance(payload, dict):
         return None
     latest = payload.get("latest") if isinstance(payload.get("latest"), dict) else payload
@@ -2679,7 +2723,7 @@ def _parse_lightning_payload(payload):
         return None
     if cap_btc <= 0 and nodes <= 0:
         return None
-    return (cap_btc, nodes, chans)
+    return (cap_btc, nodes, chans, _parse_lightning_date(latest.get("added")))
 
 
 def _format_compact_count(count):
@@ -2727,8 +2771,15 @@ def update_lightning_stats(current_time):
         last_lightning_fetch = current_time
         if parsed is not None:
             timed_print(
-                f"Lightning: {parsed[0]} BTC, {parsed[1]} nodes, {parsed[2]} chans"
+                f"Lightning: {parsed[0]} BTC, {parsed[1]} nodes, {parsed[2]} chans",
+                "snapshot", parsed[3],
             )
+            # mempool.space servers hold snapshots of different ages, so never
+            # replace a newer (or dated) snapshot with an older (or undated) one.
+            if lightning_data is not None and lightning_data[3] is not None:
+                if parsed[3] is None or parsed[3] < lightning_data[3]:
+                    timed_print("Lightning ignored older snapshot")
+                    return
             if parsed != lightning_data:
                 lightning_data = parsed
                 if display_mode == "lightning":
@@ -2741,9 +2792,9 @@ def render_lightning_screen(ln_data):
     if network_stats_bitmap is None or ln_data is None:
         return
     network_stats_bitmap.fill(0)
-    cap_btc, nodes, chans = ln_data
+    cap_btc, nodes, chans, snapshot_date = ln_data
 
-    title = "LIGHTNING"
+    title = _lightning_title(snapshot_date)
     title_w, _ = _measure_bitmap_text(chart_loading_font, title, tight=False)
     _draw_bitmap_text(
         network_stats_bitmap,
@@ -2798,7 +2849,8 @@ def render_network_stats(mode):
     elif mode == "hashrate":
         render_key = ("hashrate", hashrate_data)
     elif mode == "lightning":
-        render_key = ("lightning", lightning_data)
+        title = _lightning_title(lightning_data[3]) if lightning_data else None
+        render_key = ("lightning", lightning_data, title)
     else:
         return
     if render_key == network_stats_render_key:
