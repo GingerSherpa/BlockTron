@@ -117,6 +117,17 @@ matrixportal = MatrixPortal(
     debug=False,
 )
 
+def get_display_rotation(setting):
+    """Return 180 to flip the display, or 0 for the normal orientation."""
+    try:
+        return 180 if int(setting) == 180 else 0
+    except (TypeError, ValueError):
+        return 0
+
+# Optional: DISPLAY_ROTATION = 180 in settings.toml flips the display upside down,
+# so the panel can be mounted with the USB cable exiting the other side.
+matrixportal.display.rotation = get_display_rotation(os.getenv("DISPLAY_ROTATION"))
+
 # -------------- NTP Sync With Timed Print and Local Time Functions --------------------
 def sync_time(retries=3, delay=1):
     """Attempt to set RTC from NTP. On failure, fall back gracefully."""
