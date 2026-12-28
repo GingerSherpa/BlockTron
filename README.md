@@ -21,6 +21,8 @@ Designed for Adafruit CircuitPython 9.2.7 on 2025-04-01; Adafruit MatrixPortal S
   CIRCUITPY_WIFI_PASSWORD = "<Your SSID Password>"
   ```
 
+    - Optional: add `DISPLAY_ROTATION = 180` to `"settings.toml"` to flip the display upside down, so the panel can be mounted with the USB cable exiting the other side. Leave it out for the normal orientation. Restart the device after changing it.
+
     - `"device_keys.json"` with the specific device configurations (Template below) and their values (See product owner):
 
   ```json
