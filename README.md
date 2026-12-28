@@ -126,6 +126,19 @@ scheduler (each has a dedicated `*_ENABLED` toggle and `*_SHOW_FOR` duration in
   return snapshots of very different ages, so an older snapshot never replaces a
   newer one, and the title shows the snapshot date (e.g. `LN AUG 30 2026`) when
   it is more than `LIGHTNING_STALE_DAYS` (3) days old.
+  - **Optional Amboss feed**: add your own [Amboss API key](https://docs.amboss.tech/developer)
+    to `"settings.toml"` and restart the device to use Amboss's hourly data instead:
+
+    ```toml
+    AMBOSS_API_KEY = "<Your Amboss API key>"
+    ```
+
+    Amboss counts only active nodes and channels, so those totals are lower than
+    mempool.space's. If Amboss is unavailable, the screen keeps the last good data
+    and does not fall back to mempool.space.
+  - **Permission required**: Amboss does not allow commercial use of its free APIs
+    without its approval. Get that approval before enabling this feed on devices you
+    sell, and never ship a key on a device or commit one to the repo.
 - **ALL TIME HIGH Celebration** (`ATH_ENABLED = True`): tracks Bitcoin's USD
   all-time high via CoinGecko (with CoinPaprika fallback and a hardcoded floor
   of `$126,080`). When live spot price breaks the tracked ATH, it immediately
