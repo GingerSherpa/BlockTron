@@ -1,4 +1,5 @@
 import ast
+import datetime
 import json
 import random
 import time as std_time
@@ -25,6 +26,7 @@ FUNCTIONS = {
     "_block_1m_state", "render_block_1m_screen",
     "_parse_hashrate_payload", "fetch_hashrate_stats",
     "update_hashrate_stats", "render_hashrate_screen",
+    "_parse_lightning_date", "_days_since_epoch", "_lightning_title",
     "_parse_lightning_payload", "_format_compact_count",
     "fetch_lightning_stats", "update_lightning_stats", "render_lightning_screen",
     "_parse_ath_coingecko", "_parse_ath_coinpaprika", "fetch_btc_ath",
@@ -1412,6 +1414,7 @@ class NetworkModesTests(unittest.TestCase):
         fw = self.firmware
         payload = {
             "latest": {
+                "added": "2026-12-04T00:00:00.000Z",
                 "total_capacity": 375379668018,
                 "node_count": 16230,
                 "channel_count": 32518,
@@ -1420,7 +1423,7 @@ class NetworkModesTests(unittest.TestCase):
         resp = self._mock_response(200, payload)
         fw["matrixportal"].network.requests.get.return_value = resp
         fw["update_lightning_stats"](10)
-        self.assertEqual(fw["lightning_data"], (3754, 16230, 32518))
+        self.assertEqual(fw["lightning_data"], (3754, 16230, 32518, (2026, 12, 4)))
         resp.close.assert_called_once()
 
         fw["render_lightning_screen"](fw["lightning_data"])
@@ -1438,6 +1441,67 @@ class NetworkModesTests(unittest.TestCase):
         self.assertEqual(fw["_format_compact_count"](16230), "16.2K")
         self.assertEqual(fw["_format_compact_count"](950), "950")
 
+    def test_lightning_older_snapshot_never_replaces_newer(self):
+        fw = self.firmware
+        get = fw["matrixportal"].network.requests.get
+        now = 0
+
+        def poll(added, capacity_btc):
+            nonlocal now
+            latest = {
+                "total_capacity": capacity_btc * 100000000,
+                "node_count": 16000,
+                "channel_count": 32000,
+            }
+            if added is not None:
+                latest["added"] = added
+            get.return_value = self._mock_response(200, {"latest": latest})
+            fw["update_lightning_stats"](now)
+            now += fw["LIGHTNING_REFRESH_INTERVAL"]
+            return fw["lightning_data"][0], fw["lightning_data"][3]
+
+        self.assertEqual(poll(None, 4000), (4000, None))
+        self.assertEqual(poll("2024-06-01T00:00:00.000Z", 4941), (4941, (2024, 6, 1)))
+        self.assertEqual(poll("2026-08-30T00:00:00.000Z", 3754), (3754, (2026, 8, 30)))
+        self.assertEqual(poll("2024-06-01T00:00:00.000Z", 4941), (3754, (2026, 8, 30)))
+        self.assertEqual(poll(None, 4000), (3754, (2026, 8, 30)))
+        self.assertEqual(poll("not a date", 4000), (3754, (2026, 8, 30)))
+        self.assertEqual(poll("2026-08-30T00:00:00.000Z", 3760), (3760, (2026, 8, 30)))
+        self.assertEqual(poll("2026-12-04T00:00:00.000Z", 2993), (2993, (2026, 12, 4)))
+
+    def test_lightning_title_dates_stale_snapshots(self):
+        fw = self.firmware
+        for date in ((1970, 1, 1), (2024, 2, 29), (2024, 3, 1), (2026, 12, 31), (2027, 1, 1)):
+            expected = (datetime.date(*date) - datetime.date(1970, 1, 1)).days
+            self.assertEqual(fw["_days_since_epoch"](*date), expected)
+        today = datetime.date(2026, 12, 5)
+        clock = (today - datetime.date(1970, 1, 1)).days * 86400 + 3600
+        fw["time"].time = lambda: clock
+        title = fw["_lightning_title"]
+        self.assertEqual(title((2026, 12, 5)), "LIGHTNING")
+        self.assertEqual(title((2026, 12, 2)), "LIGHTNING")
+        self.assertEqual(title((2026, 12, 1)), "LN DEC 1 2026")
+        self.assertEqual(title((2024, 6, 1)), "LN JUN 1 2024")
+        self.assertEqual(title(None), "LN DATE UNKNOWN")
+
+        # The title switches on its own once a cached snapshot goes stale
+        fw["lightning_data"] = (3754, 16230, 32518, (2026, 12, 2))
+        fw["render_network_stats"]("lightning")
+        fresh = dict(fw["network_stats_bitmap"].pixels)
+        clock += 86400
+        fw["render_network_stats"]("lightning")
+        self.assertNotEqual(fw["network_stats_bitmap"].pixels, fresh)
+
+        # Without a synced clock the age is unknown, so the date is shown
+        clock = 946684800
+        self.assertEqual(title((2026, 12, 5)), "LN DEC 5 2026")
+
+        # Every dated title fits the 64px width
+        titles = ["LN DATE UNKNOWN"] + [title((2026, month, 28)) for month in range(1, 13)]
+        for text in titles:
+            width, _ = fw["_measure_bitmap_text"](fw["chart_loading_font"], text, tight=False)
+            self.assertLessEqual(width, 62, text)
+
     def test_rotation_includes_block_1m_hashrate_and_lightning(self):
         fw = self.firmware
         fw["conf_display_chart_enabled"] = False
@@ -1450,7 +1514,7 @@ class NetworkModesTests(unittest.TestCase):
         fw["SATS_USD_ENABLED"] = False
         fw["last_displayed_block_height"] = 978823
         fw["hashrate_data"] = (980.5, 145.1, (950.0, 980.5))
-        fw["lightning_data"] = (3754, 16230, 32518)
+        fw["lightning_data"] = (3754, 16230, 32518, (2026, 12, 4))
         # 36s features (12 + 12 + 12) -> 144s dashboard
         for ts, expected in (
             (0, "dashboard"),
@@ -1872,7 +1936,7 @@ class MacroSoundMoneyTests(unittest.TestCase):
         fw["mempool_fees"] = (4, 8, 15)
         fw["difficulty_data"] = (65.0, 2.1, 700, 4.8)
         fw["hashrate_data"] = (980.5, 145.1, (950.0, 980.5))
-        fw["lightning_data"] = (3754, 16230, 32518)
+        fw["lightning_data"] = (3754, 16230, 32518, (2026, 12, 4))
         fw["us_debt_data"] = (40.81e12, 38.4e12, 28.95e12)
         fw["gold_data"] = (
             3739.0,
@@ -1975,7 +2039,7 @@ class MacroSoundMoneyTests(unittest.TestCase):
         fw["mempool_fees"] = (4, 8, 15)
         fw["difficulty_data"] = (65.0, 2.1, 700, 4.8)
         fw["hashrate_data"] = (980.5, 145.1, (950.0, 980.5))
-        fw["lightning_data"] = (3754, 16230, 32518)
+        fw["lightning_data"] = (3754, 16230, 32518, (2026, 12, 4))
         fw["us_debt_data"] = (40.81e12, 38.4e12, 28.95e12)
 
         # Dashboard started at t=0; blocking ticker scroll finishes at t=42s
