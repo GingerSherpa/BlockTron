@@ -1,6 +1,7 @@
 import ast
 import datetime
 import json
+import time
 import unittest
 from array import array
 from pathlib import Path
@@ -26,6 +27,7 @@ FUNCTIONS = {
     "update_hashrate_stats", "render_hashrate_screen",
     "_parse_lightning_date", "_days_since_epoch", "_lightning_title",
     "_parse_lightning_payload", "_format_compact_count",
+    "_amboss_lightning_query", "_parse_amboss_lightning_payload",
     "fetch_lightning_stats", "update_lightning_stats", "render_lightning_screen",
     "render_network_stats",
     "_chart_index", "_append_chart_bucket", "_reset_chart_history",
@@ -119,7 +121,9 @@ def firmware_namespace(mock_fear_greed_fetch=True):
     namespace = {
         "array": array,
         "json": json,
-        "time": SimpleNamespace(monotonic=lambda: 0, time=lambda: 1796437000),
+        "os": SimpleNamespace(getenv=lambda name, default=None: default),
+        "time": SimpleNamespace(monotonic=lambda: 0, time=lambda: 1796437000,
+                                localtime=time.gmtime),
     }
     exec(compile(ast.Module(body=selected, type_ignores=[]), str(CODE_PATH), "exec"), namespace)
     dashboard = SimpleNamespace(hidden=False)
@@ -1382,6 +1386,65 @@ class NetworkModesTests(unittest.TestCase):
         self.assertEqual(poll("not a date", 4000), (3754, (2026, 8, 30)))
         self.assertEqual(poll("2026-08-30T00:00:00.000Z", 3760), (3760, (2026, 8, 30)))
         self.assertEqual(poll("2026-12-04T00:00:00.000Z", 2993), (2993, (2026, 12, 4)))
+
+    def test_lightning_amboss_feed_is_opt_in(self):
+        fw = self.firmware
+        requests = fw["matrixportal"].network.requests
+        interval = fw["LIGHTNING_REFRESH_INTERVAL"]
+        self.assertEqual(fw["LIGHTNING_AMBOSS_API_KEY"], "")
+        requests.get.return_value = self._mock_response(500, {})
+        fw["update_lightning_stats"](0)
+        requests.get.assert_called_once()
+        requests.post.assert_not_called()
+
+        requests.get.reset_mock()
+        fw["last_lightning_fetch"] = None
+        fw["LIGHTNING_AMBOSS_API_KEY"] = "test-key"
+
+        # Without a synced clock it waits, and does not use up the hourly fetch
+        synced = fw["time"].time
+        fw["time"].time = lambda: 946684800
+        fw["update_lightning_stats"](0)
+        requests.post.assert_not_called()
+        self.assertIsNone(fw["last_lightning_fetch"])
+        fw["time"].time = synced
+
+        payload = {"data": {"getNetworkMetrics": {
+            "capacity": [["2026-12-05 00:00:34.43", "298893056954"],
+                         ["2026-12-04 23:00:30.799", "298898140121"]],
+            "nodes": [["2026-12-04 23:00:30.799", "11237"],
+                      ["2026-12-05 00:00:34.43", "11238"]],
+            "channels": [["2026-12-05 00:00:34.43", "30206"]],
+        }}}
+        response = self._mock_response(200, payload)
+        requests.post.return_value = response
+        fw["update_lightning_stats"](0)
+        good = (2989, 11238, 30206, (2026, 12, 5))
+        self.assertEqual(fw["lightning_data"], good)
+        response.close.assert_called_once()
+        call = requests.post.call_args
+        self.assertEqual(call.args[0], "https://api.amboss.space/graphql")
+        self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer test-key")
+        since = time.strftime("%Y-%m-%dT%H:00:00Z", time.gmtime(synced() - 6 * 3600))
+        self.assertEqual(json.loads(call.kwargs["data"])["query"].count(since), 3)
+
+        # Failures keep the last good data and never fall back to mempool.space
+        empty = {"capacity": [], "nodes": [], "channels": []}
+        zero = dict(payload["data"]["getNetworkMetrics"],
+                    capacity=[["2026-12-06 00:00:30.1", "0"]])
+        failures = [
+            (401, {}), (200, None), (200, {"errors": []}), (200, {"data": None}),
+            (200, {"data": {"getNetworkMetrics": None}}),
+            (200, {"data": {"getNetworkMetrics": empty}}),
+            (200, {"data": {"getNetworkMetrics": zero}}),
+        ]
+        for poll, (status, body) in enumerate(failures, 1):
+            requests.post.return_value = self._mock_response(status, body)
+            fw["update_lightning_stats"](poll * interval)
+            self.assertEqual(fw["lightning_data"], good, body)
+        self.assertEqual(requests.post.call_count, 1 + len(failures))
+        requests.get.assert_not_called()
+        self.assertNotIn("test-key", str(fw["timed_print"].call_args_list))
 
     def test_lightning_title_dates_stale_snapshots(self):
         fw = self.firmware
