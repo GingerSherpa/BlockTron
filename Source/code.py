@@ -113,8 +113,14 @@ HASHRATE_API_URL = "https://mempool.space/api/v1/mining/hashrate/1m"
 
 LIGHTNING_ENABLED = True
 LIGHTNING_SHOW_FOR = 12         # Seconds the Lightning stats screen stays on screen
-LIGHTNING_REFRESH_INTERVAL = 3600  # Seconds between mempool.space Lightning fetches
+LIGHTNING_REFRESH_INTERVAL = 3600  # Seconds between Lightning stats fetches
 LIGHTNING_API_URL = "https://mempool.space/api/v1/lightning/statistics/latest"
+# Optional: AMBOSS_API_KEY in settings.toml switches the Lightning feed to Amboss.
+# Amboss does not allow commercial use of its free APIs without its approval, so use
+# your own key and never ship one with a device or commit it to the repo.
+LIGHTNING_AMBOSS_API_KEY = (os.getenv("AMBOSS_API_KEY") or "").strip()
+LIGHTNING_AMBOSS_API_URL = "https://api.amboss.space/graphql"
+LIGHTNING_AMBOSS_WINDOW = 6 * 3600  # Seconds of hourly Amboss history to request
 LIGHTNING_STALE_DAYS = 3  # Snapshots older than this show their date in the title
 LIGHTNING_MONTHS = (
     "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
@@ -2747,6 +2753,44 @@ def _parse_lightning_payload(payload):
     return (cap_btc, nodes, chans, _parse_lightning_date(latest.get("added")))
 
 
+def _amboss_lightning_query(now):
+    """Build the Amboss GraphQL body for the hours leading up to a UTC time."""
+    start = time.localtime(now - LIGHTNING_AMBOSS_WINDOW)
+    since = "{:04d}-{:02d}-{:02d}T{:02d}:00:00Z".format(
+        start.tm_year, start.tm_mon, start.tm_mday, start.tm_hour
+    )
+    fields = " ".join(
+        '{}: historical_series(from: "{}", metric: {})'.format(name, since, metric)
+        for name, metric in (
+            ("capacity", "channel_metrics, submetric: sum"),
+            ("nodes", "active_nodes"),
+            ("channels", "active_channels"),
+        )
+    )
+    return json.dumps({"query": "{ getNetworkMetrics { " + fields + " } }"})
+
+
+def _parse_amboss_lightning_payload(payload):
+    """Parse the newest Amboss [timestamp, value] entries.
+
+    Returns (btc_capacity, nodes, channels, snapshot_date), or None if invalid.
+    """
+    try:
+        metrics = payload["data"]["getNetworkMetrics"]
+        added, raw_cap = max(metrics["capacity"])
+        raw_nodes = max(metrics["nodes"])[1]
+        raw_chans = max(metrics["channels"])[1]
+        cap_btc = int(round(float(raw_cap) / 1e8))
+        nodes = int(round(float(raw_nodes)))
+        chans = int(round(float(raw_chans)))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    snapshot_date = _parse_lightning_date(added)
+    if cap_btc <= 0 or nodes <= 0 or chans <= 0 or snapshot_date is None:
+        return None
+    return (cap_btc, nodes, chans, snapshot_date)
+
+
 def _format_compact_count(count):
     """Format large counts cleanly for 64x32 labels (e.g. 16230 -> 16.2K)."""
     if count >= 1000000:
@@ -2757,14 +2801,27 @@ def _format_compact_count(count):
 
 
 def fetch_lightning_stats():
-    """Fetch public Lightning Network stats from mempool.space (non-fatal)."""
+    """Fetch public Lightning Network stats from the selected feed (non-fatal)."""
     response = None
     try:
-        response = matrixportal.network.requests.get(LIGHTNING_API_URL, timeout=10)
+        if LIGHTNING_AMBOSS_API_KEY:
+            parse = _parse_amboss_lightning_payload
+            response = matrixportal.network.requests.post(
+                LIGHTNING_AMBOSS_API_URL,
+                data=_amboss_lightning_query(int(time.time())),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer " + LIGHTNING_AMBOSS_API_KEY,
+                },
+                timeout=10,
+            )
+        else:
+            parse = _parse_lightning_payload
+            response = matrixportal.network.requests.get(LIGHTNING_API_URL, timeout=10)
         if response.status_code != 200:
             timed_print("Lightning bad status:", response.status_code)
             return None
-        parsed = _parse_lightning_payload(response.json())
+        parsed = parse(response.json())
         if parsed is not None:
             return parsed
         timed_print("Lightning invalid payload")
@@ -2783,6 +2840,9 @@ def update_lightning_stats(current_time):
     """Refresh Lightning Network stats independently of display rotation."""
     global lightning_data, last_lightning_fetch, network_stats_render_key
     if not LIGHTNING_ENABLED:
+        return
+    if LIGHTNING_AMBOSS_API_KEY and time.time() < 1700000000:
+        # The Amboss request needs a start time, so wait for NTP sync.
         return
     if (
         last_lightning_fetch is None
